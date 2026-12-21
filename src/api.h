@@ -18,6 +18,7 @@ enum {
   MSL_MAX_PLAYERS = 4,
   MSL_MAX_ITEMS = 15,
   MSL_CHECKPOINT_PAGE_SIZE = 4096,
+  MSL_NO_WINNER = -1,
 };
 
 typedef struct MslBatch MslBatch;
@@ -123,7 +124,7 @@ typedef struct MslPlayerConfig {
 typedef struct MslMatchConfig {
   uint32_t stage;
   uint32_t random_seed;
-  int32_t max_frame;
+  int32_t max_frame; /* Absolute cutoff, 28800 by default. -1 disables the clock. */
   float damage_ratio;
   uint8_t num_players;
   uint8_t is_teams;
@@ -266,6 +267,7 @@ typedef struct MslObservationPlayer {
   uint8_t last_attack_landed;
   uint8_t state_flags[MSL_STATE_FLAGS_BYTES];
   MslObservationStored stored;
+  uint32_t ledge_grabs; /* Leader's cumulative CliffCatch entries, including prior stocks. */
 } MslObservationPlayer;
 
 typedef struct MslObservationRandall {
@@ -338,18 +340,23 @@ MSL_API MslResult msl_batch_create(const char* data_root, uint32_t batch_size,
 MSL_API void msl_batch_destroy(MslBatch* batch);
 MSL_API uint32_t msl_batch_size(const MslBatch* batch);
 
-// Name the observation-writing exports by layout so an older binary cannot
-// resolve them against a library that writes a larger observation.
-#define msl_batch_reset msl_batch_reset_v3
-#define msl_batch_step msl_batch_step_v3
-#define msl_batch_step_masked msl_batch_step_masked_v3
-#define msl_batch_observe msl_batch_observe_v3
+// Version all calls that read or write the public observation layout.
+#define msl_batch_reset msl_batch_reset_v5
+#define msl_batch_step msl_batch_step_v5
+#define msl_batch_step_masked msl_batch_step_masked_v5
+#define msl_batch_observe msl_batch_observe_v5
+#define msl_match_winner msl_match_winner_v5
+
+// Optional tournament scoring. Returns team_id in teams, source_player
+// otherwise, or MSL_NO_WINNER for a tie or unfinished match.
+MSL_API int msl_match_winner(const MslObservation* observation, const MslTerminal* terminal);
 
 // A NULL reset mask resets every environment; otherwise nonzero bytes select.
 MSL_API MslResult msl_batch_reset(MslBatch* batch, const MslMatchConfig configs[],
                                   const uint8_t reset_mask[], MslObservation observations[]);
 MSL_API MslResult msl_batch_step(MslBatch* batch, const MslInput inputs[],
                                  MslObservation observations[], MslTerminal terminals[]);
+// Finished matches retain their final frame until reset or restore.
 // A NULL step mask steps every environment; otherwise nonzero bytes select.
 // Every environment is observed regardless of the mask, so unstepped matches
 // republish their current state (e.g. a fresh post-reset entry frame).

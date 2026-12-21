@@ -10,7 +10,7 @@ _SIZES = {
     "controller_input": 112,
     "input": 32,
     "match_config": 52,
-    "gamestate": 1336,
+    "gamestate": 1368,
     "terminal": 16,
 }
 
@@ -203,6 +203,7 @@ def gamestate_player_dtype() -> np.dtype:
             ("last_attack_landed", "u1"),
             ("state_flags", "u1", (5,)),
             ("stored", gamestate_stored_dtype()),
+            ("ledge_grabs", "<u4"),
         ],
         align=False,
     )

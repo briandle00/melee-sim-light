@@ -460,13 +460,13 @@ _Static_assert(sizeof(MslCoreItem) == 48, "MslCoreItem wire size");
 _Static_assert(sizeof(MslCoreStoredFrame) == 64, "stored fighter frame wire size");
 _Static_assert(sizeof(MslCoreReplayState) == 16, "replay state wire size");
 _Static_assert(sizeof(MslCoreCompare) == 1302, "MslCoreCompare wire size");
-_Static_assert(sizeof(MslCoreObservationPlayer) == 72,
+_Static_assert(sizeof(MslCoreObservationPlayer) == 76,
                "MslCoreObservationPlayer wire size");
 _Static_assert(sizeof(MslCoreObservationStage) == 24,
                "MslCoreObservationStage wire size");
 _Static_assert(sizeof(MslCoreObservationStored) == 8,
                "MslCoreObservationStored wire size");
-_Static_assert(sizeof(MslCoreObservation) == 1336,
+_Static_assert(sizeof(MslCoreObservation) == 1368,
                "MslCoreObservation wire size");
 _Static_assert(sizeof(MslCoreTerminal) == 16,
                "MslCoreTerminal wire size");

@@ -64,7 +64,7 @@ class MatchConfig:
     stage: int | Stage = Stage.FINAL_DESTINATION
     players: tuple[PlayerConfig, ...] | None = None
     seed: int | None = None
-    max_frame: int = -1
+    max_frame: int = 8 * 60 * 60
     stocks: int = 4
     damage_ratio: float = 1.0
     is_teams: bool = False

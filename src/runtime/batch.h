@@ -31,6 +31,8 @@ uint32_t msl_core_batch_match_count(const MslCoreBatch* batch);
 MslCoreResult msl_core_batch_reset_matches(
     MslCoreBatch* batch, const MslCoreMatchConfig* configs,
     size_t config_stride, const uint8_t* match_mask, size_t mask_stride);
+MslCoreResult msl_core_batch_set_max_frame(
+    MslCoreBatch* batch, uint32_t index, int32_t max_frame);
 MslCoreResult msl_core_batch_step_matches(
     MslCoreBatch* batch, const MslCoreInput* inputs, size_t input_stride,
     const uint8_t* match_mask, size_t mask_stride);
@@ -44,10 +46,6 @@ MslCoreResult msl_core_batch_write_observation(
 MslCoreResult msl_core_batch_write_terminal(
     const MslCoreBatch* batch, MslCoreTerminal* output, size_t output_stride,
     int32_t max_frame_id, const uint8_t* match_mask, size_t mask_stride);
-MslCoreResult msl_core_batch_write_terminals(
-    const MslCoreBatch* batch, MslCoreTerminal* output, size_t output_stride,
-    const int32_t* max_frame_ids, size_t max_frame_stride,
-    const uint8_t* match_mask, size_t mask_stride);
 MslCoreResult msl_core_batch_write_viewer(
     const MslCoreBatch* batch, MslCoreViewerState* output,
     size_t output_stride, const uint8_t* match_mask, size_t mask_stride);

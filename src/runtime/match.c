@@ -104,6 +104,7 @@ void msl_core_match_rules_init(MslCoreMatchRules* rules, int is_teams,
                                int ucf_shield_drop_profile)
 {
     memset(rules, 0, sizeof(*rules));
+    rules->max_frame = -1;
     msl_core_bind_match_rules(rules);
     msl_is_teams = is_teams;
     msl_friendly_fire = friendly_fire != 0;
@@ -248,7 +249,26 @@ bool msl_core_needs_screen_ko_model(void)
 
 void msl_core_advance_match_frame(void)
 {
+    MslCoreMatch* match = msl_core_active_match();
+    MslCoreMatchRules* rules = &match->rules;
+    unsigned int alive_sides = 0;
     int i;
+
+    // gmvs.c::{fn_8016CFE0, gm_GetFFAOutcome, gm_GetTeamBattleOutcome}.
+    // Resolve the completed gameplay pass before another tick can run. All
+    // ports must have applied their stock changes, including simultaneous KOs.
+    for (i = 0; i < match->config.num_players; ++i) {
+        const Fighter* fp = GET_FIGHTER(match->fighters[i]);
+        bool catching = fp->motion_id == ftCo_MS_CliffCatch;
+        if (catching && !rules->was_ledge_catching[i] && rules->ledge_grabs[i] < UINT32_MAX) {
+            ++rules->ledge_grabs[i];
+        }
+        rules->was_ledge_catching[i] = catching;
+        if (match->source.player.slots[match->source_slots[i]].stocks > 0) {
+            alive_sides |= 1U << (rules->is_teams ? fp->team : i);
+        }
+    }
+    rules->ended |= (alive_sides & (alive_sides - 1)) == 0;
 
     // refs/melee/src/melee/gm/gm_1601.c::fn_8016758C
     for (i = 0; i < ARRAY_SIZE(msl_respawn_reservation_timer); ++i) {
@@ -862,22 +882,6 @@ void gm_80167320(int slot, bool subchar)
     }
 
     if (Player_GetStocks(slot) == 0) {
-        unsigned int alive_sides = 0;
-        int other;
-
-        // The source does not create another fighter on the final stock.
-        // Standard stock elimination counts surviving players or teams.
-        // refs/melee/src/melee/gm/gm_16AE.c::{gm_GetFFAOutcome,
-        //     gm_GetTeamBattleOutcome}
-        for (other = 0; other < 6; ++other) {
-            if (Player_GetPlayerSlotType(other) != Gm_PKind_NA &&
-                Player_GetStocks(other) > 0)
-            {
-                int side = msl_is_teams ? Player_GetTeam(other) : other;
-                alive_sides |= 1U << side;
-            }
-        }
-        msl_match_ended = (alive_sides & (alive_sides - 1)) == 0;
         return;
     }
 

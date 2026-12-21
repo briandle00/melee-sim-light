@@ -13,8 +13,9 @@ Use each batch from one thread at a time; synchronize both batches when copying 
 | `msl_game_data_acquire(data_root)` / `msl_game_data_release()` | load the process's game data ahead of any batch (e.g. before forking) and drop that hold |
 | `msl_batch_create(data_root, count, out)` | load data (if not already loaded) and create independent environments |
 | `msl_batch_reset(batch, configs, mask, observations)` | reset all or selected environments and write initial observations |
-| `msl_batch_step(batch, inputs, observations, terminals)` | advance every environment one frame and write outputs |
+| `msl_batch_step(batch, inputs, observations, terminals)` | advance each unfinished environment one frame and write outputs |
 | `msl_batch_observe(batch, observations, terminals)` | project current state without advancing |
+| `msl_match_winner(observation, terminal)` | optionally score one match from its final rows |
 | `msl_batch_copy(...)` | copy arbitrary environments between compatible batches |
 | `msl_batch_save(...)` / `msl_batch_restore(...)` | serialize or restore one complete environment |
 | `msl_batch_checkpoint(...)` / `msl_batch_rollback(...)` / `msl_batch_diff_pages(...)` | copy one environment out and back in place, whole or only chosen memory pages |
@@ -59,14 +60,14 @@ contiguous `uint8` array as `out` to reuse storage and a contiguous, aligned `ui
 
 ## Native Input And Match Config
 
-`msl_match_config_default()` returns a ready-to-run Fox/Falco match on Final Destination with four
-stocks and UCF enabled. Callers only override fields they need:
+`msl_match_config_default()` and Python's `MatchConfig()` default to Fox/Falco on Final
+Destination with four stocks, an eight-minute timer and UCF enabled.
 
 | field | type | values / range | meaning |
 | --- | --- | --- | --- |
 | `stage` | `uint32_t` | `MSL_STAGE_*` | stage id |
 | `random_seed` | `uint32_t` | any `uint32_t` | deterministic reset seed |
-| `max_frame` | `int32_t` | `-1` or nonnegative | optional episode cutoff |
+| `max_frame` | `int32_t` | `-1` or nonnegative | absolute frame cutoff. Default `28800` excludes startup frames. Use `-1` for unlimited time |
 | `damage_ratio` | `float` | positive | global damage ratio |
 | `num_players` | `uint8_t` | `2`, `3`, or `4` | active source players |
 | `is_teams` | `uint8_t` | `0` or `1` | nonzero for teams |
@@ -106,7 +107,7 @@ and `msl_batch_observe()`.
 Player slots are viewpoint-relative: `slots[0]` is self, then allies by source
 player index, then opponents by source player index. Eliminated leaders have
 `present == 0` and zero dynamic fields; `source_player`, `team_relation`, `team_id`,
-`char_id`, and `stocks` remain available. Unused leader slots have
+`char_id`, `stocks`, and `ledge_grabs` remain available. Unused leader slots have
 `source_player == 255` and all other fields zero.
 
 `followers[k]` is the Ice Climbers follower (Nana) of the player in `slots[k]`,
@@ -151,6 +152,7 @@ Top-level fields:
 | `hitlag`, `hitstun` | `uint16_t` | remaining frames |
 | `char_id` | `uint8_t` | `MSL_CHARACTER_*` |
 | `stocks` | `uint8_t` | remaining stocks |
+| `ledge_grabs` | `uint32_t` | entries into CliffCatch across all stocks this match, zero for followers |
 | `facing` | `uint8_t` | `0` left, `1` right |
 | `on_ground` | `uint8_t` | `0` or `1` |
 | `jumps_left` | `uint8_t` | remaining air jumps |
@@ -253,9 +255,27 @@ Use `.view("<i4")` for Oil Panic damage or `.view("<f4")` for the float.
 | `frame_id` | `int32_t` | current frame id | current frame |
 | `stage_id` | `uint32_t` | `MSL_STAGE_*` | current stage |
 | `done` | `uint8_t` | `0` or `1` | any terminal condition |
-| `match_ended` | `uint8_t` | `0` or `1` | in-game match end |
-| `stockout` | `uint8_t` | `0` or `1` | player/team out of stocks |
-| `max_frame_reached` | `uint8_t` | `0` or `1` | caller-specified frame cutoff |
+| `match_ended` | `uint8_t` | `0` or `1` | at most one player or team has stocks left |
+| `stockout` | `uint8_t` | `0` or `1` | at least one player is out of stocks, even if their teammate is alive |
+| `max_frame_reached` | `uint8_t` | `0` or `1` | match reached the configured frame cutoff |
+| `alive_count` | `uint8_t` | `0..4` | players with stocks left |
+| `alive_team_count` | `uint8_t` | `0..4` | distinct surviving team IDs |
+| `team_alive_mask` | `uint8_t` | bit mask | bit `i` marks a surviving team with ID `i` |
+
+The batch publishes `done` on the final frame after all players have acted. Further steps
+keep that match frozen until reset or restore. Python's `step_and_reset()` resets it on the next call.
+
+`msl_match_winner(&observations[i], &terminals[i])` returns the winning `team_id` in teams
+or `source_player` otherwise. The Python equivalent after `env.step()` is
+`melee_sim.match_winner(env.current_frame[i], env.terminal_at(env.t - 1)[i])`.
+An unfinished match, simultaneous final elimination, or exact tie returns `MSL_NO_WINNER`
+(`-1` in C, `None` in Python).
+
+Elimination takes precedence on the cutoff frame. For a timeout, a side loses if any of
+its players exceeded 60 ledge grabs, including an eliminated teammate. If both sides
+exceeded the limit or neither did, more total stocks wins. On equal stocks, the lower
+sum of surviving players' damage percentages wins. Callers using a different ruleset
+can score the same final rows themselves.
 
 ## Sharing game data across worker processes
 

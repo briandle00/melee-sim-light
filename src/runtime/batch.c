@@ -314,6 +314,19 @@ MslCoreResult msl_core_batch_reset_matches(
     return MSL_CORE_OK;
 }
 
+MslCoreResult msl_core_batch_set_max_frame(
+    MslCoreBatch* batch, uint32_t index, int32_t max_frame)
+{
+    if (batch == NULL || index >= batch->match_count) {
+        return MSL_CORE_INVALID_ARGUMENT;
+    }
+    if (!batch->initialized[index]) {
+        return MSL_CORE_INVALID_STATE;
+    }
+    batch->matches[index].rules.max_frame = max_frame;
+    return MSL_CORE_OK;
+}
+
 MslCoreResult msl_core_batch_step_matches(
     MslCoreBatch* batch, const MslCoreInput* inputs, size_t input_stride,
     const uint8_t* match_mask, size_t mask_stride)
@@ -342,6 +355,12 @@ MslCoreResult msl_core_batch_step_matches(
     for (i = 0; i < batch->match_count; ++i) {
         if (selected(match_mask, mask_stride, i)) {
             MslCoreMatch* match = &batch->matches[i];
+            // Freeze completed games at the batch boundary. The replay
+            // runner can still step the scalar match through recorded tails.
+            if (match->rules.ended || (match->rules.max_frame >= 0 &&
+                                      match->frame_id >= match->rules.max_frame)) {
+                continue;
+            }
             uint32_t frame_seed = match->random_seed;
             if (msl_core_match_step(match, row_const(inputs, input_stride, i),
                                     frame_seed, &no_stage_events) != 0)
@@ -406,33 +425,6 @@ MslCoreResult msl_core_batch_write_terminal(
     msl_profile_add(MSL_PROFILE_TERMINAL,
                          msl_profile_cycles() - started);
 #endif
-    return MSL_CORE_OK;
-}
-
-MslCoreResult msl_core_batch_write_terminals(
-    const MslCoreBatch* batch, MslCoreTerminal* output, size_t output_stride,
-    const int32_t* max_frame_ids, size_t max_frame_stride,
-    const uint8_t* match_mask, size_t mask_stride)
-{
-    uint32_t i;
-    if (validate_mask(batch, match_mask, mask_stride) != MSL_CORE_OK ||
-        output == NULL || output_stride < sizeof(*output) ||
-        max_frame_ids == NULL || max_frame_stride < sizeof(*max_frame_ids))
-    {
-        return MSL_CORE_INVALID_ARGUMENT;
-    }
-    for (i = 0; i < batch->match_count; ++i) {
-        if (selected(match_mask, mask_stride, i)) {
-            const int32_t* max_frame =
-                row_const(max_frame_ids, max_frame_stride, i);
-            if (!batch->initialized[i]) {
-                return MSL_CORE_INVALID_STATE;
-            }
-            msl_core_match_write_terminal(
-                &batch->matches[i], *max_frame,
-                row_mutable(output, output_stride, i));
-        }
-    }
     return MSL_CORE_OK;
 }
 

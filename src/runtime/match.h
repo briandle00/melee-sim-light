@@ -1,6 +1,7 @@
 #ifndef MSL_CORE_RUNTIME_MATCH_H
 #define MSL_CORE_RUNTIME_MATCH_H
 
+#include "api.h"
 #include "ft/forward.h"
 #include "ft/types.h"
 
@@ -29,7 +30,10 @@ typedef struct MslCoreMatchRules {
     bool ucf_shield_drop_extended_enabled;
     u8 ucf_shield_drop_profile;
     u32 frame_count;
+    s32 max_frame;
     bool ended;
+    bool was_ledge_catching[MSL_MAX_PLAYERS];
+    u32 ledge_grabs[MSL_MAX_PLAYERS];
     u8 respawn_reservation_timer[6];
     s8 respawn_reservation_character[6];
     MslCoreUcfPadBuffer ucf_pad[4];

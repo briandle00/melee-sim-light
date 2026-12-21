@@ -20,6 +20,21 @@ _CHECKPOINT_PAGE_INDEX = np.dtype(np.uint32)
 _preloaded = False
 
 
+def match_winner(observation: np.void, terminal: np.void) -> int | None:
+    """Score one final frame. Return the team ID, or source player in singles.
+
+    A tie or unfinished game has no winner.
+    """
+    frame = np.asarray(observation)
+    end = np.asarray(terminal)
+    if frame.shape or frame.dtype != dtypes.gamestate_dtype():
+        raise ValueError("expected one gamestate row")
+    if end.shape or end.dtype != dtypes.terminal_dtype():
+        raise ValueError("expected one terminal row")
+    side = _native.library().msl_match_winner(frame.ctypes.data, end.ctypes.data)
+    return None if side < 0 else side
+
+
 def _checkpoint_pointer(array: np.ndarray, dtype: np.dtype, *, writable: bool = False) -> int:
     if not isinstance(array, np.ndarray) or array.ndim != 1 or array.dtype != dtype:
         raise ValueError(f"checkpoint arrays must be one-dimensional {dtype} arrays")

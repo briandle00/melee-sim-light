@@ -266,7 +266,7 @@ def test_python_wire_layout_matches_public_c_api() -> None:
     assert dtypes.controller_input_dtype().itemsize == 112
     assert dtypes.input_dtype().itemsize == 32
     assert dtypes.match_config_dtype().itemsize == 52
-    assert dtypes.gamestate_dtype().itemsize == 1336
+    assert dtypes.gamestate_dtype().itemsize == 1368
     assert dtypes.gamestate_stored_dtype().itemsize == 8
     assert dtypes.gamestate_stored_dtype().fields["spent"][1] == 1
     assert dtypes.gamestate_stored_dtype().fields["wall_jumps"][1] == 2
@@ -274,15 +274,16 @@ def test_python_wire_layout_matches_public_c_api() -> None:
     assert dtypes.gamestate_stored_dtype().fields["character_value_bits"][1] == 4
     assert np.dtype(dtypes.gamestate_dtype().descr) == dtypes.gamestate_dtype()
     player = dtypes.gamestate_player_dtype()
-    assert player.itemsize == 72
+    assert player.itemsize == 76
     assert player.fields["l_cancel"][1] == 55
     assert player.fields["ground_id"][1] == 56
     assert player.fields["last_attack_landed"][1] == 58
     assert player.fields["state_flags"][1] == 59
     assert player.fields["state_flags"][0].shape == (5,)
     assert player.fields["stored"][1] == 64
-    assert dtypes.gamestate_dtype().fields["items"][1] == 328
-    assert dtypes.gamestate_dtype().fields["followers"][1] == 1048
+    assert player.fields["ledge_grabs"][1] == 72
+    assert dtypes.gamestate_dtype().fields["items"][1] == 344
+    assert dtypes.gamestate_dtype().fields["followers"][1] == 1064
     assert dtypes.gamestate_stage_dtype().itemsize == 24
     assert dtypes.gamestate_stage_dtype().fields["whispy"][1] == 20
     assert dtypes.terminal_dtype().itemsize == 16
@@ -441,6 +442,155 @@ def test_mewtwo_held_shadow_ball_restores_at_another_batch_index(monkeypatch) ->
         assert env.current_frame[1].tobytes() == expected_after_throw
 
 
+def test_ledge_grab_survives_rollback_copy_and_restore(monkeypatch) -> None:
+    monkeypatch.setenv("MSL_DATA_DIR", str(ROOT / "data"))
+    with msl.EnvBatch(3, length=1, action_format="raw") as env:
+        env.configure_match(seed=1, viewpoint_player=1, players=(msl.PlayerConfig(msl.Character.FOX),) * 2)
+        env.reset_all()
+        # Jump backwards off FD and drift back onto the left ledge.
+        for tick in range(200):
+            env.reset_cursor()
+            pad = env.raw_action_view[0]["players"][0, 0]
+            pad["buttons"] = msl.BUTTON_X if 123 <= tick <= 125 else 0
+            pad["main_x"] = -80 if 124 <= tick < 145 else 0
+            env.step()
+            if env.current_frame[0]["slots"][1]["action_id"] == 252:  # CliffCatch
+                break
+        else:
+            raise AssertionError("Fox missed the ledge")
+        assert env.current_frame[0]["slots"]["ledge_grabs"].tolist() == [0, 1, 0, 0]
+        checkpoint = env.checkpoint(0)
+        env.copy_matches_from(env, [1], [0])
+        env.restore(2, env.save(0))
+        env.reset_cursor()
+        env.step()
+        expected = env.current_frame.copy()
+        assert expected["slots"]["ledge_grabs"][:, 1].tolist() == [1, 1, 1]
+        env.rollback(0, checkpoint)
+        env.reset_cursor()
+        env.step()
+        assert env.current_frame[0].tobytes() == expected[0].tobytes()
+        env.reset_all()
+        assert not env.current_frame["slots"]["ledge_grabs"].any()
+
+
+def test_match_winner() -> None:
+    frame = np.zeros((), dtypes.gamestate_dtype())
+    terminal = np.zeros((), dtypes.terminal_dtype())
+    frame["num_players"] = 4
+    frame["is_teams"] = 1
+    slots = frame["slots"]
+    slots["source_player"] = [2, 0, 1, 3]
+    slots["team_id"] = [2, 2, 0, 0]
+    slots["stocks"] = [3, 0, 1, 1]
+    slots["percent"] = [40, 100, 10, 20]
+    assert msl.match_winner(frame, terminal) is None
+    terminal["done"] = terminal["max_frame_reached"] = 1
+    assert msl.match_winner(frame, terminal) == 2  # 3 stocks beat 1 + 1.
+    slots["stocks"][0] = 2
+    assert msl.match_winner(frame, terminal) == 0
+    slots["percent"][0] = 30
+    assert msl.match_winner(frame, terminal) is None
+    slots["percent"][0] = 29.75
+    slots["ledge_grabs"] = [60, 60, 0, 0]
+    assert msl.match_winner(frame, terminal) == 2
+    slots["ledge_grabs"][1] = 61  # Eliminated teammate exceeded the limit.
+    assert msl.match_winner(frame, terminal) == 0
+    slots["ledge_grabs"][2] = 61
+    assert msl.match_winner(frame, terminal) == 2
+    slots["stocks"] = [2, 0, 0, 0]
+    slots["ledge_grabs"][2] = 0
+    terminal["match_ended"] = 1
+    assert msl.match_winner(frame, terminal) == 2  # Stockout on the last frame.
+
+
+def test_stockout_latches_after_all_ports_and_freezes(monkeypatch) -> None:
+    monkeypatch.setenv("MSL_DATA_DIR", str(ROOT / "data"))
+    # Symmetric simultaneous KOs, then staggered KOs in both port orders.
+    with msl.EnvBatch(3, length=1, action_format="raw") as env:
+        env.configure_match(stocks=1, seed=1, players=(
+            msl.PlayerConfig(msl.Character.FOX), msl.PlayerConfig(msl.Character.FOX)))
+        env.reset_all()
+        first_stockout = {}
+        for tick in range(500):
+            env.reset_cursor()
+            pads = env.raw_action_view[0]["players"]
+            pads["main_x"] = 0
+            pads["main_x"][:, 0] = -80
+            pads["main_x"][:, 1] = 80
+            if tick < 123:
+                pads["main_x"] = 0
+            elif tick < 143:
+                pads["main_x"][1, 1] = 0
+                pads["main_x"][2, 0] = 0
+            env.step()
+            for lane in range(3):
+                stocks = env.current_frame[lane]["slots"]["stocks"][:2]
+                if np.any(stocks == 0) and lane not in first_stockout:
+                    assert env.terminal_at(0)[lane]["done"]
+                    assert env.terminal_at(0)[lane]["match_ended"]
+                    first_stockout[lane] = env.current_frame[lane].copy()
+            if len(first_stockout) == 3:
+                break
+        assert len(first_stockout) == 3
+        assert first_stockout[0]["slots"]["stocks"][:2].tolist() == [0, 0]
+        assert first_stockout[1]["slots"]["stocks"][:2].tolist() == [0, 1]
+        assert first_stockout[2]["slots"]["stocks"][:2].tolist() == [1, 0]
+        assert [msl.match_winner(frame, end) for frame, end in
+                zip(env.current_frame, env.terminal_at(0))] == [None, 1, 0]
+        frozen = env.current_frame.copy()
+        snapshot = env.save(1)
+        for _ in range(80):
+            env.reset_cursor()
+            env.step()
+        assert env.current_frame.tobytes() == frozen.tobytes()
+        env.restore(0, snapshot)
+        env.reset_cursor()
+        env.step()
+        assert env.current_frame[0].tobytes() == frozen[1].tobytes()
+        assert env.terminal_at(0)[0]["match_ended"]
+
+
+def test_frame_cutoff_and_restore(monkeypatch) -> None:
+    monkeypatch.setenv("MSL_DATA_DIR", str(ROOT / "data"))
+    assert msl.MatchConfig().max_frame == 28800
+    with msl.EnvBatch(3, length=1) as env:
+        env.configure_matches([
+            msl.MatchConfig(max_frame=60),
+            msl.MatchConfig(max_frame=0),
+            msl.MatchConfig(max_frame=-1),
+        ])
+        env.reset_all()
+        for _ in range(123):
+            env.reset_cursor()
+            env.step()
+        assert env.current_frame["frame_id"].tolist() == [0, 0, 0]
+        assert env.terminal_at(0)["done"].tolist() == [0, 1, 0]
+        assert env.terminal_at(0)["match_ended"].tolist() == [0, 0, 0]
+        for _ in range(10):
+            env.reset_cursor()
+            env.step(np.array([0, 1, 1], dtype=np.uint8))
+        assert env.current_frame["frame_id"].tolist() == [0, 0, 10]
+        for _ in range(59):
+            env.reset_cursor()
+            env.step()
+        assert not env.terminal_at(0)[0]["done"]
+        snapshot = env.save(0)
+        env.reset_cursor()
+        env.step()
+        assert env.current_frame["frame_id"].tolist() == [60, 0, 70]
+        assert env.terminal_at(0)["done"].tolist() == [1, 1, 0]
+        assert env.terminal_at(0)["match_ended"].tolist() == [0, 0, 0]
+        assert env.terminal_at(0)["max_frame_reached"].tolist() == [1, 1, 0]
+        final = env.current_frame[0].copy()
+        env.restore(2, snapshot)
+        env.reset_cursor()
+        env.step()
+        assert env.current_frame[0].tobytes() == final.tobytes()
+        assert env.current_frame[2].tobytes() == final.tobytes()
+        assert env.terminal_at(0)[2]["max_frame_reached"]
+
+
 def test_doubles_continues_until_entire_team_is_eliminated(monkeypatch) -> None:
     monkeypatch.setenv("MSL_DATA_DIR", str(ROOT / "data"))
     with msl.EnvBatch(batch_size=1, length=128, num_players=4) as env:
@@ -466,6 +616,7 @@ def test_doubles_continues_until_entire_team_is_eliminated(monkeypatch) -> None:
                 assert stocks[1] == stocks[2] == 0
                 assert stocks[0] == stocks[3] == 4
                 assert terminal["alive_team_count"][0] == 1
+                assert msl.match_winner(env.current_frame[0], terminal[0]) == 0
                 assert tick > first_elimination + 120
                 break
         else:

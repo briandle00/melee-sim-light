@@ -62,12 +62,15 @@ def library() -> ctypes.CDLL:
         ("msl_batch_observe", [pointer, pointer, pointer]),
     ):
         try:
-            function = getattr(lib, f"{name}_v3")
+            function = getattr(lib, f"{name}_v5")
         except AttributeError as exc:
             raise NativeError("native library has an incompatible observation ABI") from exc
         function.argtypes = args
         function.restype = ctypes.c_int
         setattr(lib, name, function)
+    lib.msl_match_winner = lib.msl_match_winner_v5
+    lib.msl_match_winner.argtypes = [pointer, pointer]
+    lib.msl_match_winner.restype = ctypes.c_int
     lib.msl_batch_copy.argtypes = [pointer, pointer, pointer, pointer, u32]
     lib.msl_batch_copy.restype = ctypes.c_int
     lib.msl_batch_save_size.argtypes = [pointer, u32, ctypes.POINTER(size)]

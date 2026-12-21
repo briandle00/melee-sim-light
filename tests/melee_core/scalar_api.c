@@ -51,6 +51,30 @@ static int check_absent_observation(MslCoreMatch* match)
     return result;
 }
 
+static int check_ledge_grabs(MslCoreMatch* match)
+{
+    Fighter* fp = GET_FIGHTER(match->fighters[0]);
+    int previous = fp->motion_id;
+    MslCoreObservation direct, compared;
+
+    fp->motion_id = ftCo_MS_CliffCatch;
+    msl_core_advance_match_frame();
+    msl_core_advance_match_frame();
+    if (match->rules.ledge_grabs[0] != 1) return 1;
+    fp->motion_id = ftCo_MS_CliffWait;
+    msl_core_advance_match_frame();
+    fp->motion_id = ftCo_MS_CliffCatch;
+    msl_core_advance_match_frame();
+    fp->motion_id = previous;
+    if (msl_core_match_write_observation(match, 1, &direct) ||
+        msl_core_match_write_observation_from_compare(match, 1, &compared)) {
+        return 1;
+    }
+    return direct.slots[0].ledge_grabs != 0 ||
+           msl_core_get_le32(&direct.slots[1].ledge_grabs) != 2 ||
+           memcmp(&direct, &compared, sizeof(direct)) != 0;
+}
+
 int main(int argc, char** argv)
 {
     MslCoreGameData game_data;
@@ -142,8 +166,13 @@ int main(int argc, char** argv)
     msl_core_bind_match(&match);
     msl_core_bind_match_rules(&match.rules);
 
+    if (check_ledge_grabs(&match)) {
+        fprintf(stderr, "ledge grabs did not follow the source player\n");
+        return 1;
+    }
     Player_SetStocks(match.source_slots[0], 0);
     gm_80167320(match.source_slots[0], false);
+    msl_core_advance_match_frame();
     if (!match.rules.ended) {
         fprintf(stderr, "singles last stock did not end the match\n");
         return 1;
@@ -158,7 +187,7 @@ int main(int argc, char** argv)
     }
     msl_core_bind_match(&match);
     msl_core_bind_match_rules(&match.rules);
-    if (check_absent_observation(&match) != 0) return 1;
+    if (match.rules.ledge_grabs[0] != 0 || check_absent_observation(&match) != 0) return 1;
     Player_SetStocks(match.source_slots[0], 4);
     Player_SetStocks(match.source_slots[1], 2);
     Player_SetStocks(match.source_slots[2], 2);
@@ -172,12 +201,14 @@ int main(int argc, char** argv)
     }
     Player_SetStocks(match.source_slots[1], 0);
     gm_80167320(match.source_slots[1], false);
+    msl_core_advance_match_frame();
     if (match.rules.ended) {
         fprintf(stderr, "doubles ended with a living teammate\n");
         return 1;
     }
     Player_SetStocks(match.source_slots[2], 0);
     gm_80167320(match.source_slots[2], false);
+    msl_core_advance_match_frame();
     if (!match.rules.ended) {
         fprintf(stderr, "doubles team elimination did not end the match\n");
         return 1;

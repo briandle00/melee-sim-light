@@ -13,14 +13,13 @@
 enum {
   MSL_BATCH_LIMIT = 16384,
   MSL_SAVE_MAGIC = 0x31564E45,
-  MSL_SAVE_VERSION = 1,
+  MSL_SAVE_VERSION = 2,
 };
 
 typedef struct MslSaveHeader {
   uint32_t magic;
   uint32_t version;
   uint32_t payload_size;
-  int32_t max_frame;
   uint8_t viewpoint_player;
   uint8_t _reserved[3];
 } MslSaveHeader;
@@ -31,7 +30,6 @@ struct MslBatch {
   MslCoreMatchConfig* configs;
   MslCoreInput* inputs;
   uint8_t* viewpoint_players;
-  int32_t* max_frames;
   uint32_t size;
 };
 
@@ -45,9 +43,9 @@ _Static_assert(sizeof(MslInput) == 32, "MslInput layout");
 _Static_assert(sizeof(MslItem) == 48, "MslItem layout");
 _Static_assert(sizeof(MslObservationStored) == 8, "MslObservationStored layout");
 _Static_assert(offsetof(MslObservationPlayer, stored) == 64, "MslObservationPlayer stored offset");
-_Static_assert(sizeof(MslObservation) == 1336, "MslObservation layout");
+_Static_assert(sizeof(MslObservation) == 1368, "MslObservation layout");
 _Static_assert(sizeof(MslTerminal) == 16, "MslTerminal layout");
-_Static_assert(sizeof(MslSaveHeader) == 20, "MslSaveHeader layout");
+_Static_assert(sizeof(MslSaveHeader) == 16, "MslSaveHeader layout");
 
 static MslResult public_result(MslCoreResult result) { return (MslResult)result; }
 
@@ -204,7 +202,7 @@ MslMatchConfig msl_match_config_default(void) {
   memset(&config, 0, sizeof(config));
   config.stage = MSL_STAGE_FINAL_DESTINATION;
   config.random_seed = 1;
-  config.max_frame = -1;
+  config.max_frame = 8 * 60 * 60;
   config.damage_ratio = 1.0F;
   config.num_players = 2;
   config.stocks = 4;
@@ -361,9 +359,7 @@ MslResult msl_batch_create(const char* data_root, uint32_t batch_size, MslBatch*
   batch->configs = calloc(batch_size, sizeof(*batch->configs));
   batch->inputs = calloc(batch_size, sizeof(*batch->inputs));
   batch->viewpoint_players = calloc(batch_size, sizeof(*batch->viewpoint_players));
-  batch->max_frames = calloc(batch_size, sizeof(*batch->max_frames));
-  if (batch->configs == NULL || batch->inputs == NULL || batch->viewpoint_players == NULL ||
-      batch->max_frames == NULL) {
+  if (batch->configs == NULL || batch->inputs == NULL || batch->viewpoint_players == NULL) {
     msl_batch_destroy(batch);
     return MSL_OUT_OF_MEMORY;
   }
@@ -389,7 +385,6 @@ void msl_batch_destroy(MslBatch* batch) {
   if (batch->game_data != NULL) {
     release_game_data();
   }
-  free(batch->max_frames);
   free(batch->viewpoint_players);
   free(batch->inputs);
   free(batch->configs);
@@ -397,6 +392,55 @@ void msl_batch_destroy(MslBatch* batch) {
 }
 
 uint32_t msl_batch_size(const MslBatch* batch) { return batch != NULL ? batch->size : 0; }
+
+int msl_match_winner(const MslObservation* observation, const MslTerminal* terminal) {
+  unsigned stocks[MSL_MAX_PLAYERS] = {0};
+  float percent[MSL_MAX_PLAYERS] = {0};
+  unsigned exceeded[MSL_MAX_PLAYERS] = {0};
+  int winner = MSL_NO_WINNER;
+  int tied = 0;
+
+  if (!observation || !terminal || !terminal->done ||
+      observation->num_players > MSL_MAX_PLAYERS) {
+    return MSL_NO_WINNER;
+  }
+  for (int i = 0; i < observation->num_players; ++i) {
+    const MslObservationPlayer* player = &observation->slots[i];
+    unsigned side = observation->is_teams ? player->team_id : player->source_player;
+    if (side >= MSL_MAX_PLAYERS) {
+      return MSL_NO_WINNER;
+    }
+    // Eliminated teammates still count for a timeout ledge violation.
+    exceeded[side] |= player->ledge_grabs > 60;
+    stocks[side] += player->stocks;
+    if (player->stocks) {
+      percent[side] += player->percent;
+    }
+  }
+  for (int side = 0; side < MSL_MAX_PLAYERS; ++side) {
+    if (!stocks[side]) {
+      continue;
+    }
+    if (winner == MSL_NO_WINNER) {
+      winner = side;
+      continue;
+    }
+    // Compare surviving sides only. Equal violations cancel each other.
+    if (exceeded[side] != exceeded[winner]) {
+      if (exceeded[side]) continue;
+    } else if (stocks[side] != stocks[winner]) {
+      if (stocks[side] < stocks[winner]) continue;
+    } else if (percent[side] != percent[winner]) {
+      if (percent[side] > percent[winner]) continue;
+    } else {
+      tied = 1;
+      continue;
+    }
+    winner = side;
+    tied = 0;
+  }
+  return tied ? MSL_NO_WINNER : winner;
+}
 
 MslResult msl_batch_reset(MslBatch* batch, const MslMatchConfig configs[],
                           const uint8_t reset_mask[], MslObservation observations[]) {
@@ -421,7 +465,10 @@ MslResult msl_batch_reset(MslBatch* batch, const MslMatchConfig configs[],
     if (reset_mask == NULL || reset_mask[env] != 0) {
       memset(&batch->inputs[env], 0, sizeof(batch->inputs[env]));
       batch->viewpoint_players[env] = configs[env].viewpoint_player;
-      batch->max_frames[env] = configs[env].max_frame;
+      result = msl_core_batch_set_max_frame(batch->runtime, env, configs[env].max_frame);
+      if (result != MSL_CORE_OK) {
+        return public_result(result);
+      }
     }
   }
   // Slippi's first published row (-123) is after the first gameplay tick.
@@ -448,9 +495,8 @@ MslResult msl_batch_observe(const MslBatch* batch, MslObservation observations[]
   if (result != MSL_CORE_OK) {
     return public_result(result);
   }
-  return public_result(msl_core_batch_write_terminals(batch->runtime, terminals,
-                                                      sizeof(terminals[0]), batch->max_frames,
-                                                      sizeof(batch->max_frames[0]), NULL, 0));
+  return public_result(msl_core_batch_write_terminal(batch->runtime, terminals,
+                                                     sizeof(terminals[0]), -1, NULL, 0));
 }
 
 MslResult msl_batch_step_masked(MslBatch* batch, const MslInput inputs[],
@@ -489,7 +535,6 @@ MslResult msl_batch_copy(MslBatch* destination, const MslBatch* source,
   for (index = 0; index < count; ++index) {
     destination->viewpoint_players[destination_indices[index]] =
         source->viewpoint_players[source_indices[index]];
-    destination->max_frames[destination_indices[index]] = source->max_frames[source_indices[index]];
   }
   return MSL_OK;
 }
@@ -568,7 +613,6 @@ MslResult msl_batch_save(const MslBatch* batch, uint32_t env_index, void* buffer
   header.magic = MSL_SAVE_MAGIC;
   header.version = MSL_SAVE_VERSION;
   header.payload_size = (uint32_t)(required_size - sizeof(header));
-  header.max_frame = batch->max_frames[env_index];
   header.viewpoint_player = batch->viewpoint_players[env_index];
   memcpy(buffer, &header, sizeof(header));
   result = msl_core_batch_save_match(batch->runtime, env_index, (uint8_t*)buffer + sizeof(header),
@@ -600,7 +644,6 @@ MslResult msl_batch_restore(MslBatch* batch, uint32_t env_index, const void* buf
   if (result != MSL_CORE_OK) {
     return public_result(result);
   }
-  batch->max_frames[env_index] = header.max_frame;
   batch->viewpoint_players[env_index] = header.viewpoint_player;
   return MSL_OK;
 }

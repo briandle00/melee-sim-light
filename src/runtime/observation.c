@@ -312,6 +312,8 @@ static void write_slot(const MslCoreMatch* match, int player, uint8_t relation,
                   match->output_pos_x[player], match->output_pos_y[player],
                   match->output_render_visibility[player],
                   player, relation, &output->slots[slot]);
+    put_u32((uint8_t*) &output->slots[slot], offsetof(MslCoreObservationPlayer, ledge_grabs),
+            match->rules.ledge_grabs[player]);
     if (match->follower_fighters[player] == NULL) {
         return;
     }
@@ -566,13 +568,16 @@ int msl_core_match_write_observation(const MslCoreMatch* match,
     return 0;
 }
 
-static void write_slot_from_compare(const MslCoreCompare* compare,
+static void write_slot_from_compare(const MslCoreMatch* match,
+                                    const MslCoreCompare* compare,
                                     const MslCoreStoredFrame* stored,
                                     int player, uint8_t relation, int slot,
                                     MslCoreObservation* output)
 {
     write_player_from_compare(compare, player, relation, &output->slots[slot]);
     write_follower_from_compare(compare, player, relation, &output->followers[slot]);
+    put_u32((uint8_t*) &output->slots[slot], offsetof(MslCoreObservationPlayer, ledge_grabs),
+            match->rules.ledge_grabs[player]);
     output->slots[slot].stored = stored->stored[player];
     output->followers[slot].stored = stored->follower_stored[player];
 }
@@ -616,14 +621,14 @@ int msl_core_match_write_observation_from_compare(
 
     viewpoint_team = source[offsetof(MslCoreCompare, team_id) +
                             viewpoint_player];
-    write_slot_from_compare(compare, &stored, viewpoint_player, 0, slot++, output);
+    write_slot_from_compare(match, compare, &stored, viewpoint_player, 0, slot++, output);
     if (match->config.is_teams) {
         for (player = 0; player < match->config.num_players; ++player) {
             if (player != viewpoint_player &&
                 source[offsetof(MslCoreCompare, team_id) + player] ==
                     viewpoint_team)
             {
-                write_slot_from_compare(compare, &stored, player, 1, slot++, output);
+                write_slot_from_compare(match, compare, &stored, player, 1, slot++, output);
             }
         }
     }
@@ -633,7 +638,7 @@ int msl_core_match_write_observation_from_compare(
              source[offsetof(MslCoreCompare, team_id) + player] !=
                  viewpoint_team))
         {
-            write_slot_from_compare(compare, &stored, player, 2, slot++, output);
+            write_slot_from_compare(match, compare, &stored, player, 2, slot++, output);
         }
     }
     memcpy(out + offsetof(MslCoreObservation, items),
@@ -672,7 +677,8 @@ void msl_core_match_write_terminal(const MslCoreMatch* match,
         }
     }
     alive_teams = (uint8_t) __builtin_popcount((unsigned int) team_mask);
-    max_reached = max_frame_id >= 0 && match->frame_id >= max_frame_id;
+    max_reached = (match->rules.max_frame >= 0 && match->frame_id >= match->rules.max_frame) ||
+                  (max_frame_id >= 0 && match->frame_id >= max_frame_id);
     out[offsetof(MslCoreTerminal, done)] = match->rules.ended || max_reached;
     out[offsetof(MslCoreTerminal, match_ended)] = match->rules.ended != 0;
     out[offsetof(MslCoreTerminal, stockout)] = stockout;
