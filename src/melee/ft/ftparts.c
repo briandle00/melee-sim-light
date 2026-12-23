@@ -33,6 +33,7 @@
 #include "runtime/fighter_pose.h"
 #include "runtime/context.h"
 #include "runtime/source_state.h"
+#include "runtime/viewer_track.h"
 // GALE01 part admission for the supported headless domain. The table closes
 // source-owned hit/hurt/contact descriptors, ECB/IK and dynamics chains,
 // capture/throw and article attachments, character-special anchors, and every
@@ -730,7 +731,13 @@ static HSD_JObj* ftParts_HeadlessLoadCompact(Fighter* fp, HSD_Joint* joint,
         }
         HSD_ASSERT(499, node_count < MAX_FT_PARTS);
         part_by_node[node_count] = part;
-        keep_by_node[node_count] = live_parts[part] != 0;
+        // With a viewer track every part is kept, the presentation-only ones
+        // too: the track writes the game's pose of each (its "fj" and "fq"),
+        // fingers, faces and capes' hems included, so a viewer need not work
+        // any out. Gameplay reads none of them (the mask's admission audit),
+        // so the match plays the same.
+        keep_by_node[node_count] =
+            live_parts[part] != 0 || msl_viewer_track_on;
         has_cold_node |= !keep_by_node[node_count];
         if (!interpolation) {
             // Source FigaTree streams enumerate every costume-skeleton node.
@@ -744,7 +751,7 @@ static HSD_JObj* ftParts_HeadlessLoadCompact(Fighter* fp, HSD_Joint* joint,
         node_count += 1;
     }
     HSD_ASSERT(500, node_count > 0 && keep_by_node[0]);
-    HSD_ASSERT(500, has_cold_node);
+    HSD_ASSERT(500, has_cold_node || msl_viewer_track_on);
     root = msl_core_HSD_JObjLoadJointFiltered(
         joint, keep_by_node, node_count, jobj_by_node, depth_by_node);
     for (node = 0; node < node_count; ++node) {
@@ -817,6 +824,57 @@ HSD_JObj* ftParts_HeadlessLoadInterp(Fighter* fp, HSD_Joint* joint)
     HSD_JObjSetDefaultClass(NULL);
     msl_fighter_pose_register_tree(root);
     return root;
+}
+#endif
+
+#ifdef MSL_CORE_HOSTED
+#include "ftdisplayparts.h"
+#include <string.h>
+
+extern Fighter_CostumeStrings* ftData_803C2360[FTKIND_MAX];
+
+/// Whether retail's display pass sets up this joint's matrix each frame it
+/// draws the fighter (a mesh on it, or an envelope weighting it): the costume
+/// model's table (ftdisplayparts.c). True for a joint not in the costume tree
+/// (a Kirby copy hat's) and for a costume the table does not have.
+bool msl_fighter_part_displayed(Fighter* fp, HSD_JObj* jobj)
+{
+    Fighter_CostumeStrings* costumes;
+    const char* name;
+    const char* nodes = NULL;
+    int part_count;
+    int part;
+    int node = 0;
+    int i;
+
+    if (fp->kind < 0 || fp->kind >= FTKIND_MAX ||
+        (costumes = ftData_803C2360[fp->kind]) == NULL ||
+        (name = costumes[fp->x619_costume_id].dat_filename) == NULL)
+    {
+        return true;
+    }
+    for (i = 0; i < msl_ft_display_parts_count; ++i) {
+        if (strcmp(msl_ft_display_parts[i].dat_filename, name) == 0) {
+            nodes = msl_ft_display_parts[i].nodes;
+            break;
+        }
+    }
+    if (nodes == NULL) {
+        return true;
+    }
+    part_count = ftPartsTable[fp->kind]->parts_num;
+    // (a part's node: the parts before it the costume tree has, as
+    // ftParts_HeadlessLoadCompact counts them)
+    for (part = 0; part < part_count; ++part) {
+        bool in_tree = ftParts_8007506C(fp->kind, part) == 0;
+        if (fp->parts[part].joint == jobj) {
+            return !in_tree || nodes[node] == '\0' || nodes[node] == '1';
+        }
+        if (in_tree) {
+            node += 1;
+        }
+    }
+    return true;
 }
 #endif
 

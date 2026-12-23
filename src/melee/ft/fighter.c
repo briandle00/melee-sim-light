@@ -116,6 +116,7 @@
 #include <MSL/math.h>
 #include <MSL/math_ppc.h>
 #include <MSL/trigf.h>
+#include "runtime/viewer_track.h"
 
 #ifndef MSL_CORE_HOSTED
 extern struct UnkCostumeList CostumeListsForeachCharacter[FTKIND_MAX];
@@ -973,6 +974,11 @@ static void Fighter_HeadlessPrunePose(Fighter_GObj* gobj)
     int root;
     int part;
 
+    // (a viewer track keeps every part live: ftParts_HeadlessLoadCompact)
+    if (msl_viewer_track_on) {
+        return;
+    }
+
     for (root = 0; root < ARRAY_SIZE(roots); ++root) {
         Fighter_HeadlessMarkPoseCold(roots[root]);
     }
@@ -1071,6 +1077,12 @@ Fighter_GObj* Fighter_Create(struct plAllocInfo* input)
     Fighter_HeadlessPrunePose(gobj);
 #endif
 #ifdef MSL_CORE_HOSTED
+    // With a viewer track the chains the prune drops (hair, capes, dresses:
+    // no gameplay reader is on or under one) are solved too, as copies kept
+    // apart from the dynamics pool, for the track's poses.
+    if (msl_viewer_track_on) {
+        msl_viewer_track_keep_dynamics(fp);
+    } else
     ftCo_HeadlessPruneDynamics(fp);
     // Retain the source camera subject and callback slot: the renderer itself
     // is headless, but ftLib_80086A8C publishes gameplay-visible x221F_b0 from
@@ -2146,7 +2158,9 @@ void Fighter_Spaghetti_8006AD10(Fighter_GObj* gobj)
 #ifdef MSL_CORE_HOSTED
             {
                 extern void msl_slippi_apply_cpu_input(Fighter*);
+                extern void msl_slippi_first_frame_correction(Fighter*);
                 msl_slippi_apply_cpu_input(fp);
+                msl_slippi_first_frame_correction(fp);
             }
 #endif
             Fighter_Spaghetti_8006AD10_Inner1(fp);
@@ -2833,6 +2847,13 @@ void Fighter_procMap(Fighter_GObj* gobj)
 
         Fighter_SetRootPosition(gobj->hsd_obj, &fp->cur_pos);
     }
+#ifdef MSL_CORE_HOSTED
+    // Slippi 3.3's post-frame recorder ran here (0x8006C5D8), on every path
+    // out of procMap, before the damage, shield and hit procs.
+    if (msl_slippi_patch(MSL_PATCH_POST_FRAME_AT_MAP)) {
+        msl_core_capture_post_frame_at_map(gobj);
+    }
+#endif
 }
 
 void Fighter_8006C5F4(Fighter_GObj* gobj)

@@ -1,4 +1,5 @@
 #include "db/db.h"
+#include "runtime/viewer_track.h"
 #include "ft/types.h"
 
 #include "ftCommon/forward.h"
@@ -177,15 +178,23 @@ int un_80322598(int spawn_id, float pos_y)
 // real prototypes because Wasm validates every direct-call signature.
 void efLib_DestroyAll(HSD_GObj* gobj)
 {
-    (void) gobj;
+    if (msl_viewer_track_on) {
+        msl_viewer_track_fxend(gobj);
+    }
 }
+void msl_particle_probe_owner_pause(HSD_GObj* owner, int on);
+void msl_particle_probe_owner_flags(HSD_GObj* owner, int expire_flags);
 void efLib_PauseAll(HSD_GObj* gobj)
 {
-    (void) gobj;
+    if (msl_viewer_track_on) {
+        msl_particle_probe_owner_pause(gobj, 1);
+    }
 }
 void efLib_ResumeAll(HSD_GObj* gobj)
 {
-    (void) gobj;
+    if (msl_viewer_track_on) {
+        msl_particle_probe_owner_pause(gobj, 0);
+    }
 }
 // Hosted GameData loads every effect bank eagerly at init
 // (runtime/effects.c::msl_effect_data_init), so the retail sync/async bank
@@ -203,8 +212,9 @@ void efAsync_LoadAsync(int index)
 }
 void efLib_SetFlags(HSD_GObj* gobj, s32 expire_flags)
 {
-    (void) gobj;
-    (void) expire_flags;
+    if (msl_viewer_track_on) {
+        msl_particle_probe_owner_flags(gobj, (int) expire_flags);
+    }
 }
 void efLib_SetParamAlpha(HSD_GObj* gobj, u8 alpha)
 {
@@ -223,6 +233,11 @@ void grDisplay_801C5DB0(HSD_GObj* gobj, int render_pass)
 }
 void lbBgFlash_80021C48(u32 type, u32 duration)
 {
+    // The screen flash a hit starts (ftCo_8008DB10, by element) is drawn,
+    // never simulated: the track says when, for a viewer to draw it.
+    if (msl_viewer_track_on) {
+        msl_viewer_track_bgflash((int) type, (int) duration);
+    }
     (void) type;
     (void) duration;
 }

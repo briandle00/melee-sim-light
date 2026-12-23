@@ -199,9 +199,13 @@ void PSVECScale(Vec* src, Vec* out, float scale)
     out->z = src->z * scale;
 }
 
+// ps_mul (y and z products rounded), ps_madd (x fused onto the y product),
+// ps_sum0 (+ the z product).
+// refs/melee/extern/dolphin/src/dolphin/mtx/vec.c::PSVECDotProduct
+// (0x80342E38-0x80342E50)
 float PSVECDotProduct(Vec* a, Vec* b)
 {
-    return a->z * b->z + (a->x * b->x + a->y * b->y);
+    return fmaf(a->x, b->x, a->y * b->y) + a->z * b->z;
 }
 
 void PSVECCrossProduct(Vec* a, Vec* b, Vec* out)
@@ -223,10 +227,25 @@ void PSVECCrossProduct(Vec* a, Vec* b, Vec* out)
     *out = value;
 }
 
+// As PSVECNormalize: the squared length, one Newton step on frsqrte's
+// estimate, fsel taking the square itself where that step is not a number
+// (a zero vector), times the square. The game's leg IK (lbbgflash
+// fn_80020AEC) makes its matrices' columns from it; sqrtf is a few ulps away.
+// refs/melee/extern/dolphin/src/dolphin/mtx/vec.c::PSVECMag (0x80342DFC)
 float PSVECMag(Vec* value)
 {
-    return sqrtf(value->z * value->z +
-                 (value->x * value->x + value->y * value->y));
+    float xx = value->x * value->x;
+    float yy = value->y * value->y;
+    float mag = fmaf(value->z, value->z, xx) + yy;
+    double estimate = ppc_frsqrte((double) mag);
+    float estimate_sq = (float) (estimate * ppc_force_25_bit(estimate));
+    float estimate_half = (float) (estimate * 0.5);
+    float correction = fmaf(-estimate_sq, mag, 3.0F);
+    float inv = correction * estimate_half;
+    if (!(inv >= 0.0F)) {
+        inv = mag;
+    }
+    return mag * inv;
 }
 
 void PSMTXIdentity(Mtx matrix)
@@ -663,15 +682,21 @@ void PSMTXRotAxisRad(Mtx matrix, Vec* axis, float radians)
     float y;
     float z;
 
+    float txy;
+
     PSVECNormalize(axis, &normal);
     x = normal.x;
     y = normal.y;
     z = normal.z;
+    // The SDK's paired-single code fuses the z sine term of [0][1] and [1][0]
+    // into (t x) y: fnmsubs and fmadds (0x803425C0, 0x803425C4).
+    // refs/melee/extern/dolphin/src/dolphin/mtx/mtx.c::PSMTXRotAxisRad
+    txy = (one_minus_cosine * x) * y;
     matrix[0][0] = cosine + one_minus_cosine * x * x;
-    matrix[0][1] = y * (one_minus_cosine * x) - sine * z;
+    matrix[0][1] = __fnmsubs(z, sine, txy);
     matrix[0][2] = z * (one_minus_cosine * x) + sine * y;
     matrix[0][3] = 0.0F;
-    matrix[1][0] = y * (one_minus_cosine * x) + sine * z;
+    matrix[1][0] = __fmadds(z, sine, txy);
     matrix[1][1] = cosine + one_minus_cosine * y * y;
     matrix[1][2] = z * (one_minus_cosine * y) - sine * x;
     matrix[1][3] = 0.0F;

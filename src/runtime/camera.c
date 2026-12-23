@@ -343,8 +343,11 @@ static void headless_camera_build_view(Mtx view, Vec3* eye, float* fov,
                      (eye->x * look.x + eye->y * look.y));
 }
 
-static bool headless_camera_point_on_screen(const Mtx view, float fov,
-                                            const Vec3* point)
+// The point's place on the screen as Camera_80030BBC finds it (screen_x,
+// screen_y before the whole pixels).
+static void headless_camera_point_screen(const Mtx view, float fov,
+                                         const Vec3* point, float* sx,
+                                         float* sy)
 {
     Vec3 projected_point;
     Vec3 eye_point;
@@ -356,8 +359,6 @@ static bool headless_camera_point_on_screen(const Mtx view, float fov,
     float near_test;
     float screen_x;
     float screen_y;
-    int pixel_x;
-    int pixel_y;
 
     // Exact lbVector_WorldToScreen near-plane projection followed by the
     // perspective subset of SDK GXProject. cm_803BCB64 uses a 640x480
@@ -396,9 +397,94 @@ static bool headless_camera_point_on_screen(const Mtx view, float fov,
     reciprocal_w = 1.0F / -eye_point.z;
     screen_x = 320.0F + (reciprocal_w * (clip_x * 320.0F));
     screen_y = 240.0F + (reciprocal_w * (-clip_y * 240.0F));
+    *sx = screen_x;
+    *sy = screen_y;
+}
+
+static bool headless_camera_point_on_screen(const Mtx view, float fov,
+                                            const Vec3* point)
+{
+    float screen_x;
+    float screen_y;
+    int pixel_x;
+    int pixel_y;
+
+    headless_camera_point_screen(view, fov, point, &screen_x, &screen_y);
     pixel_x = (int) screen_x;
     pixel_y = (int) screen_y;
     return pixel_x >= 0 && pixel_x < 640 && pixel_y >= 0 && pixel_y < 480;
+}
+
+// Viewer track only (reads, never writes): the whole pixel a point is at on
+// the game camera's screen, as Camera_80030BBC writes it to the S32Vec2 it is
+// given (the fighter's x2188, which the magnifier's bubble and the edge
+// arrows take: ftLib_80086A58, ifMagnify_802FB8C0); false where it writes
+// none (a place past what a 32-bit whole number holds).
+// refs/melee/src/melee/cm/camera.c::Camera_80030BBC
+bool msl_camera_screen_pixel(const Vec3* point, int* px, int* py)
+{
+    Mtx view;
+    Vec3 eye;
+    float fov;
+    float screen_x;
+    float screen_y;
+
+    headless_camera_build_view(view, &eye, &fov, false);
+    headless_camera_point_screen(view, fov, point, &screen_x, &screen_y);
+    if (screen_x > 2.1474836e9F || screen_x < -2.1474836e9F ||
+        screen_y > 2.1474836e9F || screen_y < -2.1474836e9F)
+    {
+        return false;
+    }
+    *px = (int) screen_x;
+    *py = (int) screen_y;
+    return true;
+}
+
+// Viewer track only: the magnifier's offscreen reading of a port this
+// frame (the bit the fighter draw before left, msl_camera_publish_match_
+// visibility), whichever offscreen-damage rule the game plays under.
+bool msl_camera_magnify_offscreen(int slot)
+{
+    return slot >= 0 && slot < 6 && msl_vanilla_magnify_offscreen[slot];
+}
+
+// Camera_IsSubjectOnScreen (Camera_80030CFC) on the game camera as the
+// fighter draw asks it (ftLib_80086A8C, a margin of 15): whether a camera
+// box off the screen is still near enough to be drawn. The game reads the
+// CObj's eye and interest (the render transform, its quake in them); the
+// point a margin out from the box toward the camera's line of sight is then
+// put to Camera_80030BBC's screen test, as x221F_b0's is.
+// refs/melee/src/melee/cm/camera.c::{Camera_80030CFC,Camera_80030BBC}
+// refs/melee/src/melee/ft/ftlib.c::ftLib_80086A8C
+bool msl_camera_subject_near_screen(CmSubject* box, float tolerance)
+{
+    Mtx view;
+    Vec3 eye;
+    Vec3 interest;
+    Vec3 nearest;
+    Vec3 out;
+    float fov;
+    float range;
+
+    if (box == NULL) {
+        return true;
+    }
+    msl_camera_get_render_transform(&eye, &interest, &fov);
+    if (lbVector_8000E838(&interest, &eye, &box->x1C, &nearest) <
+        box->x34.z + tolerance)
+    {
+        return true;
+    }
+    lbVector_Diff(&nearest, &box->x1C, &out);
+    lbVector_Normalize(&out);
+    range = box->x34.z + tolerance;
+    out.x *= range;
+    out.y *= range;
+    out.z *= range;
+    lbVector_Add(&out, &box->x1C);
+    headless_camera_build_view(view, &eye, &fov, false);
+    return headless_camera_point_on_screen(view, fov, &out);
 }
 
 void msl_camera_publish_match_visibility(Fighter_GObj* const* fighters,

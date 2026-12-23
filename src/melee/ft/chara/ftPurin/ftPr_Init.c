@@ -32,6 +32,9 @@
 #include <baselib/gobj.h>
 #include <baselib/jobj.h>
 #include <baselib/objalloc.h>
+#ifdef MSL_CORE_HOSTED
+#include "runtime/viewer_track.h"
+#endif
 
 MotionState ftPr_Init_MotionStateTable[ftPr_MS_SelfCount] = {
     {
@@ -473,7 +476,28 @@ void ftPr_Init_8013C360(HSD_GObj* gobj)
     //   ftPr_Init_8013C360,ftPr_Init_UnkMtxFunc0,
     //   ftPr_Init_UnkIntBoolFunc0}
     fp->fv.pr.x223C = NULL;
+    // With a viewer track the hat is loaded as retail loads it, with its own
+    // swinging chains (costumes 2 and 3: ftCo_8009DC54), so the track can
+    // write the hat's joints as the game poses them (the "fh" lines;
+    // msl_viewer_track_keep_dynamics keeps the chains the prune drops). The
+    // hat has no gameplay reader: without a track nothing changes.
+    if (!msl_viewer_track_on) {
+        return;
+    }
+    {
+    HSD_Joint* hat = ftPr_Init_HatJoint(fp);
+
+    if (hat != NULL) {
+        // (its joints and chains only: its parts' visibility,
+        // ftParts_80075650 and ftParts_8007487C, is its meshes', which the
+        // hosted build keeps none of)
+        fp->fv.pr.x223C = HSD_JObjLoadJoint(hat);
+        fp->x2225_b2 = true;
+        ftCo_8009DC54(fp);
+    }
+    }
 #else
+    {
     HSD_Joint** joints = ft_8045A1E0;
 
     if (ftPr_Init_803D05B4[fp->x619_costume_id]) {
@@ -505,8 +529,35 @@ void ftPr_Init_8013C360(HSD_GObj* gobj)
     }
 
     fp->fv.pr.x223C = 0;
+    }
 #endif
 }
+
+#ifdef MSL_CORE_HOSTED
+// A costume's hat's joint in its file, or NULL for a costume without one
+// (ftPr_Init_803D05B4's names). Looked up on every call (the archive keeps
+// the lookup): the hosted build keeps none of retail's per-process cache
+// (ft_8045A1E0). The game data's preload looks up every costume's first, as
+// the native archive answers no new lookup once its data is sealed.
+HSD_Joint* ftPr_Init_HatJointOf(int costume)
+{
+    UnkCostumeStruct* costume_list;
+    if (costume < 0 || costume >= 5 || !ftPr_Init_803D05B4[costume]) {
+        return NULL;
+    }
+    costume_list = CostumeListsForeachCharacter[FTKIND_PURIN].costume_list;
+    if (costume_list == NULL || costume_list[costume].x14_archive == NULL) {
+        return NULL;
+    }
+    return HSD_ArchiveGetPublicAddress(costume_list[costume].x14_archive,
+                                       ftPr_Init_803D05B4[costume]);
+}
+
+HSD_Joint* ftPr_Init_HatJoint(Fighter* fp)
+{
+    return ftPr_Init_HatJointOf(fp->x619_costume_id);
+}
+#endif
 
 void ftPr_Init_8013C494(HSD_GObj* gobj)
 {

@@ -18,7 +18,15 @@
 
 static float lbVector_Len(Vec3* vec)
 {
+#ifdef MSL_CORE_HOSTED
+    // GALE01 0x8000D2F0-0x8000D35C (lbVector_Normalize; the same in
+    // lbVector_Angle and lbVector_Distance): MWCC's inline sqrtf, a frsqrte
+    // seed and three fused Newton steps, not a correctly rounded root.
+    return msl_gekko_sqrtf(vec->x * vec->x + vec->y * vec->y +
+                           vec->z * vec->z);
+#else
     return sqrtf(vec->x * vec->x + vec->y * vec->y + vec->z * vec->z);
+#endif
 }
 
 static float lbVector_Len_xy(Vec3* vec)
@@ -184,7 +192,13 @@ void lbVector_RotateAboutUnitAxis(Vec3* v, Vec3* axis, float angle)
     // by using two initial rotations, then the new v is rotated about the
     // z-axis by angle, and finally the first two rotations are reversed.
 
+#ifdef MSL_CORE_HOSTED
+    // GALE01 0x8000D918-0x8000D958: the inline frsqrte root
+    float len_axis_yz =
+        msl_gekko_sqrtf(axis->y * axis->y + axis->z * axis->z);
+#else
     float len_axis_yz = sqrtf(axis->y * axis->y + axis->z * axis->z);
+#endif
     float s = lbVector_Sin(angle);
     float c = lbVector_Cos(angle);
     float unit_axis_yz_y;

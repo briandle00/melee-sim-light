@@ -660,8 +660,9 @@ void lbBgFlash_80020E38(HSD_JObj* jobj, Vec3* dir, f32 max_angle,
     z_col_y = jobj->mtx[1][2];
     z_col_x = jobj->mtx[0][2];
     z_col_z = jobj->mtx[2][2];
-    mag_sq = z_col_x * z_col_x + z_col_y * z_col_y;
-    mag_sq = z_col_z * z_col_z + mag_sq;
+    // (GALE01 0x80020EE4-0x80020EF4: x and z fused onto the y square)
+    mag_sq = __fmadds(z_col_z, z_col_z,
+                      __fmadds(z_col_x, z_col_x, z_col_y * z_col_y));
     if (mag_sq > 0.0f) {
         f64 e = __frsqrte(mag_sq);
         e = 0.5 * e * -(((f64) mag_sq * (e * e)) - 3.0);
@@ -803,36 +804,43 @@ void lbBgFlash_80021410(void* arg0)
         f32 d;
         f32 x = data->pos4.x;
 
-        dot = -((nz * data->pos1.z) +
-                ((nx * data->pos1.x) + (ny * data->pos1.y)));
+        // GALE01 0x800214C4-0x8002159C: each dot product fuses its x term
+        // into the y product and its z term into that (fmadds; the plane's
+        // own offset negated by fnmadds), and each point moves onto the
+        // plane by one fmadds per axis.
+        dot = -__fmadds(nz, data->pos1.z,
+                        __fmadds(nx, data->pos1.x, ny * data->pos1.y));
 
-        d = -(dot + ((data->pos4.z * nz) + ((x * nx) + (data->pos4.y * ny))));
-        data->pos4.x = (d * nx) + x;
-        data->pos4.y = (d * ny) + data->pos4.y;
-        data->pos4.z = (d * nz) + data->pos4.z;
+        d = -(dot + __fmadds(data->pos4.z, nz,
+                             __fmadds(x, nx, data->pos4.y * ny)));
+        data->pos4.x = __fmadds(d, nx, x);
+        data->pos4.y = __fmadds(d, ny, data->pos4.y);
+        data->pos4.z = __fmadds(d, nz, data->pos4.z);
 
         {
             f32 x = data->pos0.x;
-            d = -(dot +
-                  ((data->pos0.z * nz) + ((x * nx) + (data->pos0.y * ny))));
-            data->pos0.x = (d * nx) + x;
+            d = -(dot + __fmadds(data->pos0.z, nz,
+                                 __fmadds(x, nx, data->pos0.y * ny)));
+            data->pos0.x = __fmadds(d, nx, x);
         }
-        data->pos0.y = (d * ny) + data->pos0.y;
-        data->pos0.z = (d * nz) + data->pos0.z;
+        data->pos0.y = __fmadds(d, ny, data->pos0.y);
+        data->pos0.z = __fmadds(d, nz, data->pos0.z);
 
         {
             f32 x = data->pos1.x;
-            d = -(dot +
-                  ((data->pos1.z * nz) + ((x * nx) + (data->pos1.y * ny))));
-            data->pos1.x = (d * nx) + x;
+            d = -(dot + __fmadds(data->pos1.z, nz,
+                                 __fmadds(x, nx, data->pos1.y * ny)));
+            data->pos1.x = __fmadds(d, nx, x);
         }
-        data->pos1.y = (d * ny) + data->pos1.y;
-        data->pos1.z = (d * nz) + data->pos1.z;
+        data->pos1.y = __fmadds(d, ny, data->pos1.y);
+        data->pos1.z = __fmadds(d, nz, data->pos1.z);
     }
 
     pDiff = lbVector_Diff(&data->pos0, &data->pos1, &diff_pos0_pos1);
-    dot = (axis.z * pDiff->z) + ((axis.x * pDiff->x) + (axis.y * pDiff->y));
-    if ((sin_val = 1.0f - (dot * dot)) > 0.0f) {
+    // (0x800215B0-0x800215D0: the dot as above, 1 - dot * dot by fnmsubs)
+    dot = __fmadds(axis.z, pDiff->z,
+                   __fmadds(axis.x, pDiff->x, axis.y * pDiff->y));
+    if ((sin_val = __builtin_fmaf(-dot, dot, 1.0f)) > 0.0f) {
         f64 e = __frsqrte(sin_val);
         e = 0.5 * e * -(((f64) sin_val * (e * e)) - 3.0);
         e = 0.5 * e * -(((f64) sin_val * (e * e)) - 3.0);

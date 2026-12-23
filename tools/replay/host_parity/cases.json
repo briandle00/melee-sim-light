@@ -1,0 +1,129 @@
+{
+ "reference": "windows-x86_64 replay_drive.exe (mingw-w64 gcc, tools/build/build_windows.sh)",
+ "cases": [
+  {
+   "name": "replay00",
+   "kind": "drive",
+   "tape": "replay00.tape.gz",
+   "replay": "Game_20261105T063614.slp",
+   "frames": 11758,
+   "profile": "ucf:111110",
+   "sha256": "ee060072e44d48f1b502157335172fab3a90f09a566c694ed7054654dbd1b265",
+   "rows": 11758
+  },
+  {
+   "name": "replay01",
+   "kind": "drive",
+   "tape": "replay01.tape.gz",
+   "replay": "Game_20261107T150426.slp",
+   "frames": 5954,
+   "profile": "ucf:111110",
+   "sha256": "9eab687ea32a228f1946de772a560be165d2a9cf8b26f556fb918379a53157ea",
+   "rows": 5954
+  },
+  {
+   "name": "replay02",
+   "kind": "drive",
+   "tape": "replay02.tape.gz",
+   "replay": "Game_20261107T153153.slp",
+   "frames": 11412,
+   "profile": "ucf:111110",
+   "sha256": "7342856d04bd7f0a91174f292aa7427a0b4d00e9545455201b6f4a4787e3785b",
+   "rows": 11412
+  },
+  {
+   "name": "replay03",
+   "kind": "drive",
+   "tape": "replay03.tape.gz",
+   "replay": "Game_20261107T155611.slp",
+   "frames": 12262,
+   "profile": "ucf:000000",
+   "sha256": "230ac918afa04055c64e290681ac7c82fbb0d37695f8604c9c8c8b296c5e1ed4",
+   "rows": 12262
+  },
+  {
+   "name": "replay04",
+   "kind": "drive",
+   "tape": "replay04.tape.gz",
+   "replay": "Game_20261108T112002.slp",
+   "frames": 12256,
+   "profile": "ucf:000000",
+   "sha256": "b410ca1430b0b475a1992cab786cfcaa596ad8723484f6086f3be26828238972",
+   "rows": 12256
+  },
+  {
+   "name": "replay05",
+   "kind": "drive",
+   "tape": "replay05.tape.gz",
+   "replay": "Game_20261110T021539.slp",
+   "frames": 8723,
+   "profile": "ucf:000000",
+   "sha256": "985801a3071b94e879f0ceee9c7ca75d96532640a613187197cf2521a49330bc",
+   "rows": 8723
+  },
+  {
+   "name": "replay06",
+   "kind": "drive",
+   "tape": "replay06.tape.gz",
+   "replay": "Game_20261110T024029.slp",
+   "frames": 7378,
+   "profile": "ucf:000000",
+   "sha256": "943584d8e8085041004a860a2e76c285e447cc918aeb766560e9ae77960d82dd",
+   "rows": 7378
+  },
+  {
+   "name": "replay07",
+   "kind": "drive",
+   "tape": "replay07.tape.gz",
+   "replay": "Game_20261110T113029.slp",
+   "frames": 11424,
+   "profile": "ucf:000000",
+   "sha256": "e52c4fa4581b12bc27e45bea37e60ce5a3ad1c9d3cbcab21c8fff4c016118f00",
+   "rows": 11424
+  },
+  {
+   "name": "replay08",
+   "kind": "drive",
+   "tape": "replay08.tape.gz",
+   "replay": "Game_20261110T120018.slp",
+   "frames": 7613,
+   "profile": "ucf:000000",
+   "sha256": "054f8e84dcde58ba2b9fa47d9648e12bfa550c65e58e3fad48bc8fe3e793a93f",
+   "rows": 7613
+  },
+  {
+   "name": "replay09",
+   "kind": "drive",
+   "tape": "replay09.tape.gz",
+   "replay": "Game_20261113T072214.slp",
+   "frames": 10806,
+   "profile": "ucf:111110",
+   "sha256": "3cc8765fd87f94f9a7382ffceb341d7f67324773625507b0205671ddb72d61c7",
+   "rows": 10806
+  },
+  {
+   "name": "run0_16lanes",
+   "kind": "run",
+   "tape": "run0_16lanes.tape.gz",
+   "replay": "Game_20261105T063614.slp",
+   "frame": 2351,
+   "lanes": 16,
+   "steps": 300,
+   "seed": 1000,
+   "sha256": "bdd6dbee48d90b0965c1a9ce0c6ed5d6051b93a0b6a29f08354788bdfa31bf8a",
+   "rows": 301
+  },
+  {
+   "name": "run3_16lanes",
+   "kind": "run",
+   "tape": "run3_16lanes.tape.gz",
+   "replay": "Game_20261120T024005.slp",
+   "frame": 6982,
+   "lanes": 16,
+   "steps": 300,
+   "seed": 1003,
+   "sha256": "fa64610a5cbc8daadbef1edf0a1932c2ee0803078ff06c9cf2fce1b43dfd9601",
+   "rows": 301
+  }
+ ]
+}

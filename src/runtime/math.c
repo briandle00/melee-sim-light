@@ -20,6 +20,18 @@ extern float MSL_TrigF_80400770[], MSL_TrigF_80400774[];
 
 static inline float lbRefract_80022DF8(float x);
 
+// The fused multiply-adds MWCC emits for these routines (fmadds, fnmsubs):
+// spelled out for the hosted native build, so the same bits come from a host
+// with FMA3 (one instruction) and one without (fmaf, tools/build/win_fma.c),
+// whatever the compiler's contraction setting. Other builds keep the
+// expression, which -ffp-contract=fast fuses as before.
+#if defined(MSL_CORE_NATIVE) && !defined(MSL_CORE_WASM)
+#define MSL_TRIG_FMA(a, b, c) __builtin_fmaf((a), (b), (c))
+#else
+#define MSL_TRIG_FMA(a, b, c) ((a) * (b) + (c))
+#endif
+
+
 #ifndef MSL_NATIVE_INLINE_FMADDS
 float __fmadds(float a, float b, float c)
 {
@@ -138,7 +150,7 @@ static float msl_acos_seed(float radicand)
 
 float acosf(float x)
 {
-    float result = 1.0F - x * x;
+    float result = MSL_TRIG_FMA(-x, x, 1.0F);
     if (result > 0) {
         float guess;
 #ifdef MSL_CORE_NATIVE
@@ -146,9 +158,9 @@ float acosf(float x)
 #else
         guess = __frsqrte(result);
 #endif
-        guess = 0.5f * guess * (3.0f - guess * guess * result);
-        guess = 0.5f * guess * (3.0f - guess * guess * result);
-        guess = 0.5f * guess * (3.0f - guess * guess * result);
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), result, 3.0f);
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), result, 3.0f);
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), result, 3.0f);
         result = guess;
     } else if (result) {
         result = NAN;
@@ -160,22 +172,26 @@ float acosf(float x)
 
 float asinf(float x)
 {
-    return atanf(x * lbRefract_80022DF8(-(x * x - 1.0f)));
+    return atanf(x * lbRefract_80022DF8(-MSL_TRIG_FMA(x, x, -1.0f)));
 }
 
 static inline float lbRefract_80022DF8(float x)
 {
     if (x > 0.0f) {
-#ifdef MSL_CORE_NATIVE
-        return 1.0F / sqrtf(x);
-#else
         float guess;
+        // GALE01 lb_sqrtf 0x80022DF8: frsqrte rounded to a float (frsp),
+        // then three single-precision Newton steps, each 3 - x g^2 one
+        // fnmsubs - as acosf. A host 1 / sqrtf is an ulp or so away (asinf:
+        // HSD_MtxGetRotation, the thrown fighter's and held items' turns).
+#ifdef MSL_CORE_NATIVE
+        guess = msl_acos_seed(x);
+#else
         guess = __frsqrte(x);
-        guess = 0.5f * guess * (3.0f - guess * guess * x);
-        guess = 0.5f * guess * (3.0f - guess * guess * x);
-        guess = 0.5f * guess * (3.0f - guess * guess * x);
-        return guess;
 #endif
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), x, 3.0f);
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), x, 3.0f);
+        guess = 0.5f * guess * MSL_TRIG_FMA(-(guess * guess), x, 3.0f);
+        return guess;
     }
 
     if (x) {
@@ -283,20 +299,19 @@ float atanf(float x)
         lookup_ptr = &msl_atanf_lookup[lookup_index];
 
         // clang-format off
-        result = result *
-            result_squared * (
-                result_squared * (
-                    result_squared * (
-                        result_squared * (
-                            result_squared * (
-                                result_squared * (
-                                    msl_atanf_lookup[6]
-                                ) + msl_atanf_lookup[5]
-                            ) + msl_atanf_lookup[4]
-                        ) + msl_atanf_lookup[3]
-                    ) + msl_atanf_lookup[2]
-                ) + msl_atanf_lookup[1]
-            ) + result;
+        result = MSL_TRIG_FMA(result * result_squared,
+            MSL_TRIG_FMA(result_squared,
+                MSL_TRIG_FMA(result_squared,
+                    MSL_TRIG_FMA(result_squared,
+                        MSL_TRIG_FMA(result_squared,
+                            MSL_TRIG_FMA(result_squared,
+                                msl_atanf_lookup[6],
+                                msl_atanf_lookup[5]),
+                            msl_atanf_lookup[4]),
+                        msl_atanf_lookup[3]),
+                    msl_atanf_lookup[2]),
+                msl_atanf_lookup[1]),
+            result);
         // clang-format on
 
         result += lookup_ptr[27];
@@ -313,6 +328,11 @@ float atanf(float x)
 }
 
 #ifdef MSL_CORE_NATIVE
+// These angle tests stand in for lbVector_Angle (GALE01 0x8000D624), whose
+// products and sums are each rounded (fmuls/fadds); this file is built with
+// -ffp-contract=fast for the MSL routines above, so contraction is off here.
+#pragma GCC push_options
+#pragma GCC optimize("fp-contract=off")
 static u32 msl_math_float_order_key(float value)
 {
     u32 bits;
@@ -326,10 +346,10 @@ static u32 msl_math_float_order_key(float value)
     do {                                                                      \
         Vec3* msl_a = (a_arg);                                                \
         Vec3* msl_b = (b_arg);                                                \
-        float msl_lena = sqrtf(msl_a->x * msl_a->x +                         \
-                               msl_a->y * msl_a->y + msl_a->z * msl_a->z);   \
-        float msl_lenb = sqrtf(msl_b->x * msl_b->x +                         \
-                               msl_b->y * msl_b->y + msl_b->z * msl_b->z);   \
+        float msl_lena = msl_gekko_sqrtf(msl_a->x * msl_a->x +                \
+            msl_a->y * msl_a->y + msl_a->z * msl_a->z);                       \
+        float msl_lenb = msl_gekko_sqrtf(msl_b->x * msl_b->x +                \
+            msl_b->y * msl_b->y + msl_b->z * msl_b->z);                       \
         float msl_lena_lenb = msl_lena * msl_lenb;                            \
         (valid_out) = msl_lena_lenb > 0.0000000001F;                          \
         if (valid_out) {                                                      \
@@ -391,4 +411,5 @@ bool msl_dynamics_angle_greater_value(Vec3* a, Vec3* b, float threshold,
     return true;
 }
 #undef MSL_DYNAMICS_ANGLE_COSINE
+#pragma GCC pop_options
 #endif

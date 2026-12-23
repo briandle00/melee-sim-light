@@ -173,6 +173,27 @@ void ftCo_HeadlessPruneDynamics(Fighter* fp)
     }
 }
 
+bool msl_fighter_part_displayed(Fighter* fp, HSD_JObj* jobj);
+
+// The display pass's share of the chains, at the frame's end: only the links
+// it sets up (a mesh on the joint, or an envelope weighting it:
+// msl_fighter_part_displayed). Roy's cape tips are neither, so they keep the
+// matrices of the last solve while hitlag stands; Marth's are envelope joints.
+void msl_fighter_refresh_displayed_dynamics_matrices(Fighter* fp)
+{
+    ssize_t i;
+
+    for (i = 0; i < fp->dynamics_num; ++i) {
+        struct DynamicsData* link = fp->dynamic_bone_sets[i].dyn_desc.data;
+        for (; link != NULL; link = link->next) {
+            HSD_JObj* jobj = link->desc.lb_unk0.jobj;
+            if (jobj != NULL && msl_fighter_part_displayed(fp, jobj)) {
+                HSD_JObjSetupMatrix(jobj);
+            }
+        }
+    }
+}
+
 void msl_fighter_refresh_dynamics_matrices(Fighter* fp)
 {
     ssize_t i;
@@ -570,7 +591,9 @@ void ftCo_8009DC54(Fighter* fp)
         BoneDynamicsDesc* dyn = fp->dynamic_bone_sets;
         ssize_t i = 0;
         do {
-            HSD_JObj* cur = fp->fv.kb.hat.jobj;
+            // (Jigglypuff's hat: fv.pr.x223C, as the decomp's fp->u.pr.x223C - not
+            // Kirby's hat field, which a 64-bit host lays at another offset)
+            HSD_JObj* cur = fp->fv.pr.x223C;
             ftDynamics* dynamics = data->x2C;
             ssize_t j;
             for (j = 0;

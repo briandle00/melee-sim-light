@@ -14,8 +14,12 @@ enum {
     // Construction retains at most 256 main/interpolation nodes per configured
     // player slot, including Sheik/Zelda's transform pair and Popo's follower.
     MSL_FIGHTER_POSE_JOINTS_PER_PLAYER = 256,
+    // With a viewer track every presentation-only part is kept as well
+    // (ftParts_HeadlessLoadCompact): Zelda and Sheik's two full trees and
+    // their interpolation copies need about twice as many.
+    MSL_FIGHTER_POSE_TRACK_JOINTS_PER_PLAYER = 640,
     MSL_FIGHTER_POSE_JOINT_CAPACITY =
-        MSL_FIGHTER_POSE_JOINTS_PER_PLAYER * 4,
+        MSL_FIGHTER_POSE_TRACK_JOINTS_PER_PLAYER * 4,
     // Live animation tracks are per-fighter state too: each Ice Climbers
     // port keeps about 265 tracks attached across Popo and Nana, so four
     // Ice Climbers ports hold 1058 live tracks (measured post-compaction)
@@ -23,6 +27,8 @@ enum {
     // the next-widest port at 446 across a four-port mirror, fits well
     // inside the same per-player figure.
     MSL_FIGHTER_POSE_TRACKS_PER_PLAYER = 384,
+    // (and the tracks of every part's animation with a viewer track)
+    MSL_FIGHTER_POSE_TRACK_TRACKS_PER_PLAYER = 1152,
     MSL_FIGHTER_POSE_TRACK_CAPACITY =
         MSL_FIGHTER_POSE_TRACKS_PER_PLAYER * 4,
     MSL_FIGHTER_POSE_ECB_CAPACITY = 8,
@@ -80,6 +86,11 @@ typedef struct MslFighterPoseJoint {
     // exact integer frame so the wait-subtraction arithmetic reproduces the
     // source engine's incremental accumulation bit-exactly.
     uint16_t last_table_frame : 11;
+    // The joint's matrix is the one ft_80089B08's ground IK made from turns
+    // it then put back without marking the joint dirty (the game's legs keep
+    // the solved matrix until it is made again): msl_fighter_pose_keep_solved
+    // sets it, making the matrix again clears it.
+    uint16_t solved_mtx : 1;
 } MslFighterPoseJoint;
 
 #define MSL_FIGHTER_POSE_TABLE_FRAME_NONE 0x7FFu
@@ -198,6 +209,12 @@ static inline bool msl_fighter_pose_owns_animation(const HSD_AObj* animation)
 }
 bool msl_fighter_pose_path(const HSD_JObj* joint, HSD_JObj** path);
 bool msl_fighter_pose_set_mtx_dirty(HSD_JObj* root);
+void msl_fighter_pose_keep_solved(HSD_JObj* joint, const Quaternion* solved);
+// (HSD_JObjSetupMatrixSub, setup_euler_matrix: the matrix is made from the
+// joint's own values again)
+void msl_fighter_pose_clear_solved(HSD_JObj* joint);
+// The joint's matrix is still the ground IK's: kept, and not dirty since.
+bool msl_fighter_pose_solved(const HSD_JObj* joint);
 void msl_fighter_pose_set_root_position(HSD_JObj* root, const Vec3* position);
 bool msl_fighter_pose_transform_point(HSD_JObj* joint, const Vec3* local,
                                       Vec3* world);

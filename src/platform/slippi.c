@@ -1,5 +1,6 @@
 #include "platform/slippi.h"
 
+#include "runtime/match.h"
 #include "runtime/wire.h"
 
 #include <stdio.h>
@@ -7,6 +8,12 @@
 #include <string.h>
 #include <baselib/random.h>
 #include <ft/types.h>
+#include <cm/camera.h>
+#include <cm/types.h>
+#include <ft/ftcamera.h>
+#include <ft/ftparts.h>
+#include <mp/mpcoll.h>
+#include <pl/player.h>
 
 static _Thread_local MslCoreSlippiState* msl_bound_slippi_state;
 
@@ -20,6 +27,7 @@ void msl_slippi_state_init(MslCoreSlippiState* state, u8 stage_event_streams)
 {
     memset(state, 0, sizeof(*state));
     state->stage_event_streams = stage_event_streams;
+    state->first_frame = 1;
     msl_slippi_state_bind(state);
 }
 
@@ -120,6 +128,63 @@ void msl_slippi_apply_cpu_input(struct Fighter* fp)
     // Slippi playback itself only restores RNG when resync is enabled.
     *seed_ptr = input->random_seed;
     input->valid = 0;
+}
+
+void msl_slippi_first_frame_correction(struct Fighter* fp)
+{
+    // Slippi playback's code, not the live game's: a recording's frames
+    // were written by a game that never ran it (MSL_PATCH_SLIPPI_PLAYBACK).
+    if (msl_bound_slippi_state->first_frame == 0 ||
+        !msl_slippi_patch(MSL_PATCH_SLIPPI_PLAYBACK))
+    {
+        return;
+    }
+    // FN_GetIsFollower: a follower (Nana, a sub-character whose character
+    // has no sub-character table entry) leaves before the restore.
+    if (fp->x221F_b4 && fp->kind == FTKIND_NANA) {
+        return;
+    }
+    // Playback/Core/RestoreGameFrame.asm (Fighter_procInput, GALE01
+    // 0x8006B0DC), "Correct spawn points on the first frame": after the
+    // inputs, when frameIndex is CONST_FirstFrameIdx (-123), each player in
+    // the asm's order:
+    //  - Obj_ChangeRotation_Yaw (0x8007592C = ftPartSetRotX) of part 0 to
+    //    0.0 (the rtoc constant at -0x778C);
+    //  - the position (fp+0xB0) copied into the collision's current and
+    //    last positions (coll_data.cur_pos fp+0x6F4, coll_data.last_pos
+    //    fp+0x70C): the ground collision then starts from where the player
+    //    stands, not from the spawn the scene set up. Without it the first
+    //    EntryStart frame's ground collision (ft_800846B0) began from the
+    //    scene's spawn and left Bowser's y a last place off the game's on
+    //    diamond-platinum-142563ab (frame -118), which his swinging chain
+    //    carried for the whole match;
+    //  - the entry's starting height (fp+0x2344, mv.co.entry.x4) set to the
+    //    position's y;
+    //  - the collision frame (coll_data.x38, fp+0x728) set to the current
+    //    one (r13-0x51F4 = mpColl_804D64AC);
+    //  - the static player block's coordinates (PlayerBlock_UpdateCoords =
+    //    Player_80032828, the follower bit from x221F);
+    //  - the camera box taken again (Camera_UpdatePlayerCameraBox =
+    //    ftCamera_UpdateCameraBox), its current bounds set to its target
+    //    bounds (no tween: x2C = x40), and the match camera put straight
+    //    onto the target those boxes give (Camera_CorrectPosition =
+    //    Camera_8002F3AC: the mode callback, then position, interest and fov
+    //    set to their targets): the replay's camera starts the match on
+    //    frame -123's target instead of easing from the scene bootstrap's.
+    // refs/slippi-ssbm-asm/Playback/Core/RestoreGameFrame.asm
+    // refs/slippi-ssbm-asm/Common/{Common.s,GetIsFollower.asm,
+    //   IncrementFrameIndex.asm}
+    // refs/melee/src/melee/cm/camera.c::Camera_8002F3AC
+    // refs/melee/src/melee/ft/ftcamera.c::ftCamera_UpdateCameraBox
+    ftPartSetRotX(fp, 0, 0.0F);
+    fp->coll_data.cur_pos = fp->cur_pos;
+    fp->coll_data.last_pos = fp->cur_pos;
+    fp->mv.co.entry.x4 = fp->cur_pos.y;
+    fp->coll_data.x38 = mpColl_804D64AC;
+    Player_80032828(fp->player_id, fp->x221F_b4, &fp->cur_pos);
+    ftCamera_UpdateCameraBox(fp->gobj);
+    fp->x890_cameraBox->x2C = fp->x890_cameraBox->x40;
+    Camera_8002F3AC();
 }
 
 static size_t msl_slippi_fighter_state_index(

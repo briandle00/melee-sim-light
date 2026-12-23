@@ -27,6 +27,7 @@
 #include "lb/lbcollision.h"
 #include "lb/lbvector.h"
 #include "mp/mpcoll.h"
+#include "runtime/viewer_track.h"
 
 #include <baselib/gobjobject.h>
 
@@ -661,6 +662,9 @@ void it_80273670(Item_GObj* item_gobj, int arg1, f32 arg8)
                            (HSD_ShapeAnimJoint*) desc->x8_parameters);
         lb_8000BA0C(item_jobj1, item->x5D0_animFrameSpeed);
         HSD_JObjReqAnimAll(item_jobj1, arg8);
+        if (msl_viewer_track_on) {
+            msl_viewer_track_imat(item_gobj, arg1, arg8);
+        }
     }
     HSD_JObjAnimAll(item_jobj1);
     HSD_JObjRemoveAnimAll(item_jobj1);

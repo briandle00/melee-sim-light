@@ -8,6 +8,7 @@
 #endif
 #include "cm/camera.h"
 #include "ftKirby/ftkirby.h"
+#include "ftPurin/ftPr_Init.h"
 #include "ft/fighter.h"
 #include "ft/ftdata.h"
 #include "ft/ftanim.h"
@@ -15,8 +16,8 @@
 #include "ft/ftlib.h"
 #include "gr/grdatfiles.h"
 #include "gr/grizumi.h"
-#include "gr/ground.h"
 #include "gr/grpstadium.h"
+#include "gr/ground.h"
 #include "gr/types.h"
 #include "it/inlines.h"
 #include "it/it_26B1.h"
@@ -26,6 +27,7 @@
 #include "lb/lbarchive.h"
 #include "lb/lbspdisplay.h"
 #include "mp/mpcoll.h"
+#include "mp/mpisland.h"
 #include "mp/mplib.h"
 #include "mp/types.h"
 #include "pl/player.h"
@@ -36,6 +38,9 @@
 #include "runtime/match.h"
 #include "runtime/subsystem_profile.h"
 #include "runtime/wire.h"
+#ifdef MSL_CORE_HOSTED
+#include "runtime/viewer_track.h"
+#endif
 
 #include <errno.h>
 #include <math.h>
@@ -420,6 +425,13 @@ static void configure_headless_ground_schedule(
     MslCoreMatch* match, const MslCoreStageSpec* spec)
 {
     int i;
+    // An unfrozen Stadium keeps every ground on its source schedule: the
+    // transformations scale and animate the layout grounds, whose collision
+    // follows their joints, and add grounds of their own mid-match.
+    // refs/melee/src/melee/gr/grpstadium.c::grStadium_801D4548
+    if (match->config.stadium_transformations != MSL_STADIUM_FROZEN) {
+        return;
+    }
     for (i = 0; i < MSL_CORE_STAGE_GROUND_CAPACITY; ++i) {
         Ground* gp;
         uint16_t map_bit;
@@ -663,6 +675,15 @@ static int validate_config(MslCoreMatchConfig* config)
                 "2,3,8,28,31,32\n");
         return -1;
     }
+    if (config->stadium_transformations > MSL_STADIUM_ONLINE_LOADED ||
+        (config->stadium_transformations != MSL_STADIUM_FROZEN &&
+         config->stage_id != MSL_CORE_STAGE_POKEMON_STADIUM))
+    {
+        fprintf(stderr, "stadium_transformations is 0 (frozen), 1 "
+                        "(preloaded) or 2 (online-loaded), and nonzero only "
+                        "on Pokemon Stadium\n");
+        return -1;
+    }
     if (config->num_players != 0 &&
         (config->num_players < 2 || config->num_players > 4)) {
         fprintf(stderr,
@@ -714,7 +735,10 @@ static int validate_config(MslCoreMatchConfig* config)
                     "and char_id=25 Ganondorf only\n");
             return -1;
         }
-        if (config->players[i].cpu_level > 9) {
+        if ((config->players[i].cpu_level & MSL_CORE_HUMAN_LEVEL) != 0
+                ? (config->players[i].cpu_level & 0x7F) > 9
+                : config->players[i].cpu_level > 9)
+        {
             fprintf(stderr, "CPU level must be 1..9\n");
             return -1;
         }
@@ -1036,6 +1060,7 @@ static int match_construct(MslCoreMatch* match,
     uint32_t ics_count = 0;
     uint32_t peach_count = 0;
     u32 runtime_item_count;
+    u32 stadium_transforms;
 #endif
 
     match->random.value = 1;
@@ -1045,6 +1070,18 @@ static int match_construct(MslCoreMatch* match,
     msl_core_bind_match(match);
     if (validate_config(&match->config) != 0) {
         return -1;
+    }
+    if (match->config.stadium_transformations != MSL_STADIUM_FROZEN) {
+        for (i = 0; i < MSL_STADIUM_TRANSFORMATION_ARCHIVES; ++i) {
+            if (msl_host_archive_find(
+                    msl_stadium_transformation_archives[i]) == NULL)
+            {
+                fprintf(stderr, "unfrozen Pokemon Stadium needs %s in the "
+                                "extracted game data; re-extract it\n",
+                        msl_stadium_transformation_archives[i]);
+                return -1;
+            }
+        }
     }
 #ifdef MSL_CORE_NATIVE
     msl_reloc_begin_match(match);
@@ -1285,10 +1322,15 @@ static int match_construct(MslCoreMatch* match,
                            ? 0.0F : ((encoded & 1) ? 1.0F : -1.0F);
         Player_SetPlayerCharacter(
             slot, source_character_kind(match->config.players[i].char_id));
-        Player_SetSlottype(slot, match->config.players[i].cpu_level != 0
-                                    ? Gm_PKind_Cpu : Gm_PKind_Human);
-        Player_SetPlayerAndEntityCpuLevel(slot,
-                                         match->config.players[i].cpu_level);
+        {
+            // A controller slot still carries the player's CPU level byte;
+            // a human Ice Climber's Nana sets her AI up from it
+            // (ftCo_800B9704). MSL_CORE_HUMAN_LEVEL marks that case.
+            uint8_t level = match->config.players[i].cpu_level;
+            bool human = level == 0 || (level & MSL_CORE_HUMAN_LEVEL) != 0;
+            Player_SetSlottype(slot, human ? Gm_PKind_Human : Gm_PKind_Cpu);
+            Player_SetPlayerAndEntityCpuLevel(slot, level & 0x7F);
+        }
         Player_SetTeam(slot, match->config.players[i].team_id);
         Player_SetStocks(slot, match->config.stock_count);
         // Player_SetHUDDamage initializes both player entities; Fighter_Create
@@ -1426,6 +1468,13 @@ static int match_construct(MslCoreMatch* match,
     // Retail allocates all of that lazily; the sealed arena reserves it here
     // for every Kirby in the match.
     // refs/melee/src/melee/ft/chara/ftKirby/ftkirby.c::ftKb_SpecialN_800EFB4C
+    // An unfrozen Pokemon Stadium adds its transformations' grounds in play
+    // (see the island reserve below). Its per-pool terms are about twice the
+    // largest extra peak over the same recording replayed frozen, across 18
+    // console recordings under Common/Preload Stadium Transformations: AObjs
+    // +7, FObjs +13, IDs +26, GObjs +5, procs +25, Vecs +4, JObjs +37.
+    stadium_transforms =
+        match->config.stadium_transformations != MSL_STADIUM_FROZEN ? 1 : 0;
     HSD_ObjAllocEnsureFree(&fighter_x2040_alloc_data, 4 * kirby_count);
     {
         MslSourceMatchState* state = msl_core_source_match_state();
@@ -1439,7 +1488,7 @@ static int match_construct(MslCoreMatch* match,
     }
     HSD_ObjAllocEnsureFree(HSD_AObjGetAllocData(),
                            128 + 64 * samus_count + 64 * mewtwo_count +
-                               64 * kirby_count);
+                               64 * kirby_count + 16 * stadium_transforms);
     // Article animation loads a whole joint graph in a single frame, so the
     // FObj bound is the sum of the concurrent per-fighter bursts. Every port
     // can contribute its own, and bursts from different fighters overlap, so
@@ -1473,13 +1522,15 @@ static int match_construct(MslCoreMatch* match,
     HSD_ObjAllocEnsureFree(HSD_FObjGetAllocData(),
                            256 + 128 * ness_count + 256 * samus_count +
                                32 * link_count + 32 * peach_count +
-                               192 * mewtwo_count + 256 * kirby_count);
+                               192 * mewtwo_count + 256 * kirby_count +
+                               32 * stadium_transforms);
     // Costume-hat loaders publish every descriptor key against fighter parts;
     // those IDs remain after a hat is replaced. Bound all preloaded costume
     // and accessory trees per Kirby, in addition to transient hat/item IDs.
     // ftKirby/ftkirby.c::{ftKb_SpecialN_800EF0E4,ftKb_SpecialN_800EF438}
     HSD_ObjAllocEnsureFree(HSD_IDGetAllocData(),
-                           128 + 32 * kirby_count + kirby_hat_ids);
+                           128 + 32 * kirby_count + kirby_hat_ids +
+                               64 * stadium_transforms);
     // Link and Young Link carry four RObjs each against two for every other
     // supported fighter, so four Link ports land on exactly 16 live RObjs and
     // filled the former flat 16-slot reserve to the last slot. Nothing is live
@@ -1494,14 +1545,15 @@ static int match_construct(MslCoreMatch* match,
     HSD_ObjAllocEnsureFree(&gobj_alloc_data,
                            128 + 64 * samus_count + 32 * link_count +
                                32 * sheik_count + 64 * ics_count +
-                               32 * kirby_count);
+                               32 * kirby_count + 16 * stadium_transforms);
     // Every live item GObj schedules a proc, and Ness's steered PK Thunder
     // plus PK Fire pillars keep the most item GObjs alive at once: an
     // hour-long four-Ness chaos soak peaked at 365 live procs against the
     // former flat 256, aborting in HSD_GObj_SetupProc. Two Ness beside two
     // Pikachu measured 267, so one Ness already leaves the flat figure thin.
     // tests/melee_core/pool_chaos_soak.c
-    HSD_ObjAllocEnsureFree(&gobjproc_alloc_data, 256 + 64 * ness_count);
+    HSD_ObjAllocEnsureFree(&gobjproc_alloc_data,
+                           256 + 64 * ness_count + 64 * stadium_transforms);
     // The reached Peach article graph consumes twelve temporary matrix-pool
     // slots. The resulting fifteen-item bound rounds to the established
     // 256-slot small-object reserve.
@@ -1519,7 +1571,7 @@ static int match_construct(MslCoreMatch* match,
     // refs/melee/src/sysdolphin/baselib/mtx.c::{HSD_VecAlloc,HSD_VecFree}
     HSD_ObjAllocEnsureFree(HSD_VecGetAllocData(),
                            match->fighter_pose.joint_count + 128 +
-                               96 * kirby_count);
+                               96 * kirby_count + 16 * stadium_transforms);
     // Retain dev's full source item reserve and the incoming per-tether link
     // reserves. Shy Guys are a separate stage-owned producer; grStory_801E3418
     // admits one wave of at most five while no prior wave remains alive.
@@ -1545,7 +1597,21 @@ static int match_construct(MslCoreMatch* match,
     // PlPe.dat turnip graph has 17 joints (it_802BD4AC -> Item_802680CC).
     msl_class_reserve_pieces(
         sizeof(HSD_JObj), 128 + 128 * match->config.num_players +
-                              (peach_count != 0 ? 17 * runtime_item_count : 0));
+                              (peach_count != 0 ? 17 * runtime_item_count : 0) +
+                              80 * stadium_transforms);
+
+    // An unfrozen Pokemon Stadium builds each transformation's ground in play:
+    // its joint tree and animation objects, a GObj and procs, and the
+    // collision islands of the joints it adds; two layouts are live at once
+    // while one sinks and the next rises. Its islands come from the source
+    // free list before any allocation, so the list is stocked with one per
+    // collision line, which bounds the islands any joint set can form. The
+    // object pools take their per-stage terms in the reserves above.
+    // refs/melee/src/melee/gr/grpstadium.c::grStadium_801D4548
+    // refs/melee/src/melee/mp/mpisland.c::mpIsland_8005B004
+    if (stadium_transforms) {
+        msl_mpisland_reserve(stage_info.coll_data->line_count);
+    }
 
     // This Match's source allocation pools are complete. Shared DAT graphs
     // are sealed once, after GameData has preloaded the supported domain;
@@ -1643,6 +1709,13 @@ static int preload_match_configuration(MslCoreGameData* game_data,
              ++costume_id)
         {
             ftData_80085820((FighterKind) char_id, costume_id);
+#ifdef MSL_CORE_HOSTED
+            // (Jigglypuff's costume hats, which a viewer track loads:
+            // ftPr_Init_8013C360)
+            if (char_id == MSL_CORE_CHAR_JIGGLYPUFF) {
+                ftPr_Init_HatJointOf(costume_id);
+            }
+#endif
         }
         // Ice Climbers construct two fighters per slot; Nana's costume
         // archives pair with Popo's ids and are reached by the same match.
@@ -1743,6 +1816,22 @@ static int preload_supported_game_data(MslCoreGameData* game_data)
                     stage_specs[i].archive);
             return -1;
         }
+    }
+    // Pokemon Stadium's transformation archives, read and translated once
+    // (grdatfiles.c::msl_grdatfiles_prepare_archive). An extraction that
+    // predates them still loads; only an unfrozen Stadium match is refused.
+    for (i = 0; i < MSL_STADIUM_TRANSFORMATION_ARCHIVES; ++i) {
+        if (!msl_host_file_exists(msl_stadium_transformation_archives[i])) {
+            return 0;
+        }
+    }
+    for (i = 0; i < MSL_STADIUM_TRANSFORMATION_ARCHIVES; ++i) {
+        HSD_Archive* archive =
+            lbArchive_LoadArchive(msl_stadium_transformation_archives[i]);
+        if (archive == NULL) {
+            return -1;
+        }
+        msl_grdatfiles_prepare_archive(archive);
     }
     return 0;
 }
@@ -2105,6 +2194,93 @@ void msl_core_pack_fighter_state_flags(
                ppc_state_bit(fp->x221F_b6, 6) | ppc_state_bit(fp->x221F_b7, 7);
 }
 
+// The MslCoreCompare lanes read from a Fighter, with the position the
+// caller supplies (the pre-render capture, or the fighter's own position at
+// an earlier record point).
+static void read_post_lanes(const MslCoreMatch* match, Fighter* fp,
+                            float pos_x, float pos_y,
+                            MslCorePostFrameLanes* lanes)
+{
+    float hitstun = fp->x221C_b6 ? fp->mv.co.damage.x0 : 0.0F;
+    int hurtbox = fp->x1988 != 0 ? fp->x1988 : fp->x198C;
+    int jumps_left = fp->co_attrs.max_jumps - fp->x1968_jumpsUsed;
+
+    lanes->pos_x = pos_x;
+    lanes->pos_y = pos_y;
+    lanes->self_vel_x = fp->self_vel.x;
+    lanes->gr_vel = fp->gr_vel;
+    lanes->self_vel_y = fp->self_vel.y;
+    lanes->kb_vel_x = fp->x8c_kb_vel.x;
+    lanes->kb_vel_y = fp->x8c_kb_vel.y;
+    lanes->percent = fp->dmg.x1830_percent;
+    lanes->shield = fp->shield_health;
+    lanes->motion_id = (uint16_t) fp->motion_id;
+    lanes->anim_frame = (uint16_t) state_age_i16(fp->cur_anim_frame);
+    lanes->hitlag = float_frames_u16(fp->dmg.x195c_hitlag_frames);
+    lanes->hitstun = float_frames_u16(hitstun);
+    lanes->ground_id = (uint16_t) fp->coll_data.floor.index;
+    lanes->instance_hit_by = fp->dmg.x18ec_instancehitby;
+    lanes->instance_id = fp->x2074.x2088;
+    lanes->anim_id = (uint32_t) fp->anim_id;
+    lanes->kind = fp->kind;
+    lanes->facing = fp->facing_dir > 0.0F;
+    lanes->on_ground = fp->ground_or_air == GA_Ground;
+    lanes->jumps_left = jumps_left > 0 ? (uint8_t) jumps_left : 0;
+    // Slippi's ExtendPlayerBlock/GetLCancelStatus patches own this byte.
+    // refs/slippi-ssbm-asm/Recording/{Recording.s,GetLCancelStatus/}
+    lanes->l_cancel = msl_slippi_lcancel_get(&match->slippi, fp);
+    lanes->hurtbox = (uint8_t) hurtbox;
+    lanes->last_attack_landed = (uint8_t) fp->x208C;
+    lanes->combo_count = (uint8_t) fp->x2090;
+    lanes->last_hit_by = (uint8_t) fp->dmg.x18c4_source_ply;
+    // Bit 0 of the last byte is the render visibility, which write_compare
+    // sets from the pre-render capture.
+    msl_core_pack_fighter_state_flags(fp, fp->x221F_b0, lanes->state_flags);
+}
+
+// Slippi 3.3 sends the post-frame event from the end of Fighter_procMap
+// (its injection at 0x8006C5D8), before the damage, shield and hit procs.
+// Fighter_procMap calls this for every fighter when the capture carried that
+// recorder (MSL_PATCH_POST_FRAME_AT_MAP); write_compare publishes the lanes.
+void msl_core_capture_post_frame_at_map(HSD_GObj* gobj)
+{
+    MslCoreMatch* match = msl_core_active_match();
+    Fighter* fp = GET_FIGHTER(gobj);
+    int i;
+
+    for (i = 0; i < match->config.num_players; ++i) {
+        int role = match->fighters[i] == gobj
+                       ? 0
+                       : (match->follower_fighters[i] == gobj ? 1 : -1);
+        if (role >= 0) {
+            MslCorePostFrameLanes* lanes = &match->post_frame_at_map[i][role];
+            read_post_lanes(match, fp, fp->cur_pos.x, fp->cur_pos.y, lanes);
+            // The match advances frame_id after the gameplay procs.
+            lanes->frame_id = match->frame_id + 1;
+            return;
+        }
+    }
+}
+
+// The lanes write_compare publishes for one fighter: its lanes at the
+// procMap record point when the capture's recorder sent from there and they
+// were taken this frame, else the fighter now.
+static void compare_lanes(const MslCoreMatch* match, int slot, int role,
+                          Fighter* fp, float pos_x, float pos_y,
+                          MslCorePostFrameLanes* lanes)
+{
+    const MslCorePostFrameLanes* at_map =
+        &match->post_frame_at_map[slot][role];
+
+    if ((match->config.slippi_patches & MSL_PATCH_POST_FRAME_AT_MAP) &&
+        at_map->frame_id == match->frame_id)
+    {
+        *lanes = *at_map;
+        return;
+    }
+    read_post_lanes(match, fp, pos_x, pos_y, lanes);
+}
+
 static void write_compare(const MslCoreMatch* match, uint32_t frame_seed,
                           MslCoreCompare* compare)
 {
@@ -2128,71 +2304,66 @@ static void write_compare(const MslCoreMatch* match, uint32_t frame_seed,
 
     for (i = 0; i < match->config.num_players; ++i) {
         Fighter* fp = GET_FIGHTER(match->fighters[i]);
-        float hitstun = fp->x221C_b6 ? fp->mv.co.damage.x0 : 0.0F;
-        int hurtbox = fp->x1988 != 0 ? fp->x1988 : fp->x198C;
-        int jumps_left = fp->co_attrs.max_jumps - fp->x1968_jumpsUsed;
+        MslCorePostFrameLanes lanes;
+        uint8_t state_flags[5];
 
+        compare_lanes(match, i, 0, fp, match->output_pos_x[i],
+                      match->output_pos_y[i], &lanes);
         out[offsetof(MslCoreCompare, team_id) + i] = fp->team;
-        out[offsetof(MslCoreCompare, char_id) + i] = fp->kind;
-        put_player_f32(out, offsetof(MslCoreCompare, pos_x), i,
-                       match->output_pos_x[i]);
-        put_player_f32(out, offsetof(MslCoreCompare, pos_y), i,
-                       match->output_pos_y[i]);
+        out[offsetof(MslCoreCompare, char_id) + i] = lanes.kind;
+        put_player_f32(out, offsetof(MslCoreCompare, pos_x), i, lanes.pos_x);
+        put_player_f32(out, offsetof(MslCoreCompare, pos_y), i, lanes.pos_y);
         put_player_f32(out, offsetof(MslCoreCompare, speed_air_x_self), i,
-                       fp->self_vel.x);
+                       lanes.self_vel_x);
         put_player_f32(out, offsetof(MslCoreCompare, speed_ground_x_self), i,
-                       fp->gr_vel);
+                       lanes.gr_vel);
         put_player_f32(out, offsetof(MslCoreCompare, speed_y_self), i,
-                       fp->self_vel.y);
+                       lanes.self_vel_y);
         put_player_f32(out, offsetof(MslCoreCompare, speed_x_attack), i,
-                       fp->x8c_kb_vel.x);
+                       lanes.kb_vel_x);
         put_player_f32(out, offsetof(MslCoreCompare, speed_y_attack), i,
-                       fp->x8c_kb_vel.y);
-        out[offsetof(MslCoreCompare, facing) + i] = fp->facing_dir > 0.0F;
-        out[offsetof(MslCoreCompare, on_ground) + i] =
-            fp->ground_or_air == GA_Ground;
+                       lanes.kb_vel_y);
+        out[offsetof(MslCoreCompare, facing) + i] = lanes.facing;
+        out[offsetof(MslCoreCompare, on_ground) + i] = lanes.on_ground;
         // The existing MslCoreCompare contract uses this lane for eliminated
         // player slots, not the source Fighter's transient Dead motion flag.
         // Slippi-visible stock ownership remains Player_GetStocks.
         out[offsetof(MslCoreCompare, is_dead) + i] =
             Player_GetStocks(fp->player_id) == 0;
         put_player_u16(out, offsetof(MslCoreCompare, action_id), i,
-                       (uint16_t) fp->motion_id);
+                       lanes.motion_id);
         put_player_u16(out, offsetof(MslCoreCompare, action_frame), i,
-                       (uint16_t) state_age_i16(fp->cur_anim_frame));
-        out[offsetof(MslCoreCompare, jumps_left) + i] =
-            jumps_left > 0 ? (uint8_t) jumps_left : 0;
+                       lanes.anim_frame);
+        out[offsetof(MslCoreCompare, jumps_left) + i] = lanes.jumps_left;
         out[offsetof(MslCoreCompare, stocks) + i] =
             (uint8_t) Player_GetStocks(fp->player_id);
         put_player_f32(out, offsetof(MslCoreCompare, percent), i,
-                       fp->dmg.x1830_percent);
+                       lanes.percent);
         put_player_f32(out, offsetof(MslCoreCompare, shield_hp), i,
-                       fp->shield_health);
-        put_player_u16(out, offsetof(MslCoreCompare, hitlag), i,
-                       float_frames_u16(fp->dmg.x195c_hitlag_frames));
+                       lanes.shield);
+        put_player_u16(out, offsetof(MslCoreCompare, hitlag), i, lanes.hitlag);
         put_player_u16(out, offsetof(MslCoreCompare, hitstun), i,
-                       float_frames_u16(hitstun));
-        // Slippi's ExtendPlayerBlock/GetLCancelStatus patches own this byte.
-        // refs/slippi-ssbm-asm/Recording/{Recording.s,GetLCancelStatus/}
-        out[offsetof(MslCoreCompare, l_cancel) + i] =
-            msl_slippi_lcancel_get(&match->slippi, fp);
-        out[offsetof(MslCoreCompare, hurtbox_state) + i] = (uint8_t) hurtbox;
+                       lanes.hitstun);
+        out[offsetof(MslCoreCompare, l_cancel) + i] = lanes.l_cancel;
+        out[offsetof(MslCoreCompare, hurtbox_state) + i] = lanes.hurtbox;
         put_player_u16(out, offsetof(MslCoreCompare, ground_id), i,
-                       (uint16_t) fp->coll_data.floor.index);
+                       lanes.ground_id);
         put_player_u32(out, offsetof(MslCoreCompare, animation_index), i,
-                       (uint32_t) fp->anim_id);
+                       lanes.anim_id);
         put_player_u16(out, offsetof(MslCoreCompare, instance_hit_by), i,
-                       fp->dmg.x18ec_instancehitby);
+                       lanes.instance_hit_by);
         put_player_u16(out, offsetof(MslCoreCompare, instance_id), i,
-                       fp->x2074.x2088);
+                       lanes.instance_id);
         out[offsetof(MslCoreCompare, last_attack_landed) + i] =
-            (uint8_t) fp->x208C;
-        out[offsetof(MslCoreCompare, combo_count) + i] = (uint8_t) fp->x2090;
-        out[offsetof(MslCoreCompare, last_hit_by) + i] =
-            (uint8_t) fp->dmg.x18c4_source_ply;
-        msl_core_pack_fighter_state_flags(
-            fp, match->output_render_visibility[i],
-            compare->state_flags[i]);
+            lanes.last_attack_landed;
+        out[offsetof(MslCoreCompare, combo_count) + i] = lanes.combo_count;
+        out[offsetof(MslCoreCompare, last_hit_by) + i] = lanes.last_hit_by;
+        memcpy(state_flags, lanes.state_flags, sizeof(state_flags));
+        state_flags[4] =
+            (state_flags[4] & 0x7FU) |
+            ppc_state_bit(match->output_render_visibility[i], 0);
+        memcpy(out + offsetof(MslCoreCompare, state_flags) + i * 5, state_flags,
+               sizeof(state_flags));
     }
 
     // Follower (Nana) lanes mirror the leader extraction above. Slippi's
@@ -2202,9 +2373,8 @@ static void write_compare(const MslCoreMatch* match, uint32_t frame_seed,
     // refs/melee/src/melee/ft/ftcolanim.c::ftCo_800BFD04
     for (i = 0; i < match->config.num_players; ++i) {
         Fighter* fp;
-        float hitstun;
-        int hurtbox;
-        int jumps_left;
+        MslCorePostFrameLanes lanes;
+        uint8_t state_flags[5];
 
         if (match->follower_fighters[i] == NULL) {
             continue;
@@ -2213,72 +2383,116 @@ static void write_compare(const MslCoreMatch* match, uint32_t frame_seed,
         if (fp->x221F_b3) {
             continue;
         }
-        hitstun = fp->x221C_b6 ? fp->mv.co.damage.x0 : 0.0F;
-        hurtbox = fp->x1988 != 0 ? fp->x1988 : fp->x198C;
-        jumps_left = fp->co_attrs.max_jumps - fp->x1968_jumpsUsed;
+        compare_lanes(match, i, 1, fp, match->follower_output_pos_x[i],
+                      match->follower_output_pos_y[i], &lanes);
 
         out[offsetof(MslCoreCompare, follower_present) + i] = 1;
-        out[offsetof(MslCoreCompare, follower_char_id) + i] = fp->kind;
+        out[offsetof(MslCoreCompare, follower_char_id) + i] = lanes.kind;
         put_player_f32(out, offsetof(MslCoreCompare, follower_pos_x), i,
-                       match->follower_output_pos_x[i]);
+                       lanes.pos_x);
         put_player_f32(out, offsetof(MslCoreCompare, follower_pos_y), i,
-                       match->follower_output_pos_y[i]);
+                       lanes.pos_y);
         put_player_f32(out, offsetof(MslCoreCompare, follower_speed_air_x_self),
-                       i, fp->self_vel.x);
+                       i, lanes.self_vel_x);
         put_player_f32(out,
                        offsetof(MslCoreCompare, follower_speed_ground_x_self),
-                       i, fp->gr_vel);
+                       i, lanes.gr_vel);
         put_player_f32(out, offsetof(MslCoreCompare, follower_speed_y_self), i,
-                       fp->self_vel.y);
+                       lanes.self_vel_y);
         put_player_f32(out, offsetof(MslCoreCompare, follower_speed_x_attack),
-                       i, fp->x8c_kb_vel.x);
+                       i, lanes.kb_vel_x);
         put_player_f32(out, offsetof(MslCoreCompare, follower_speed_y_attack),
-                       i, fp->x8c_kb_vel.y);
-        out[offsetof(MslCoreCompare, follower_facing) + i] =
-            fp->facing_dir > 0.0F;
-        out[offsetof(MslCoreCompare, follower_on_ground) + i] =
-            fp->ground_or_air == GA_Ground;
+                       i, lanes.kb_vel_y);
+        out[offsetof(MslCoreCompare, follower_facing) + i] = lanes.facing;
+        out[offsetof(MslCoreCompare, follower_on_ground) + i] = lanes.on_ground;
         put_player_u16(out, offsetof(MslCoreCompare, follower_action_id), i,
-                       (uint16_t) fp->motion_id);
+                       lanes.motion_id);
         put_player_u16(out, offsetof(MslCoreCompare, follower_action_frame), i,
-                       (uint16_t) state_age_i16(fp->cur_anim_frame));
+                       lanes.anim_frame);
         out[offsetof(MslCoreCompare, follower_jumps_left) + i] =
-            jumps_left > 0 ? (uint8_t) jumps_left : 0;
+            lanes.jumps_left;
         out[offsetof(MslCoreCompare, follower_stocks) + i] =
             (uint8_t) Player_GetStocks(fp->player_id);
         put_player_f32(out, offsetof(MslCoreCompare, follower_percent), i,
-                       fp->dmg.x1830_percent);
+                       lanes.percent);
         put_player_f32(out, offsetof(MslCoreCompare, follower_shield_hp), i,
-                       fp->shield_health);
+                       lanes.shield);
         put_player_u16(out, offsetof(MslCoreCompare, follower_hitlag), i,
-                       float_frames_u16(fp->dmg.x195c_hitlag_frames));
+                       lanes.hitlag);
         put_player_u16(out, offsetof(MslCoreCompare, follower_hitstun), i,
-                       float_frames_u16(hitstun));
-        out[offsetof(MslCoreCompare, follower_l_cancel) + i] =
-            msl_slippi_lcancel_get(&match->slippi, fp);
+                       lanes.hitstun);
+        out[offsetof(MslCoreCompare, follower_l_cancel) + i] = lanes.l_cancel;
         out[offsetof(MslCoreCompare, follower_hurtbox_state) + i] =
-            (uint8_t) hurtbox;
+            lanes.hurtbox;
         put_player_u16(out, offsetof(MslCoreCompare, follower_ground_id), i,
-                       (uint16_t) fp->coll_data.floor.index);
+                       lanes.ground_id);
         put_player_u32(out, offsetof(MslCoreCompare, follower_animation_index),
-                       i, (uint32_t) fp->anim_id);
+                       i, lanes.anim_id);
         put_player_u16(out, offsetof(MslCoreCompare, follower_instance_hit_by),
-                       i, fp->dmg.x18ec_instancehitby);
+                       i, lanes.instance_hit_by);
         put_player_u16(out, offsetof(MslCoreCompare, follower_instance_id), i,
-                       fp->x2074.x2088);
+                       lanes.instance_id);
         out[offsetof(MslCoreCompare, follower_last_attack_landed) + i] =
-            (uint8_t) fp->x208C;
+            lanes.last_attack_landed;
         out[offsetof(MslCoreCompare, follower_combo_count) + i] =
-            (uint8_t) fp->x2090;
+            lanes.combo_count;
         out[offsetof(MslCoreCompare, follower_last_hit_by) + i] =
-            (uint8_t) fp->dmg.x18c4_source_ply;
-        msl_core_pack_fighter_state_flags(
-            fp, match->follower_output_render_visibility[i],
-            compare->follower_state_flags[i]);
+            lanes.last_hit_by;
+        memcpy(state_flags, lanes.state_flags, sizeof(state_flags));
+        state_flags[4] =
+            (state_flags[4] & 0x7FU) |
+            ppc_state_bit(match->follower_output_render_visibility[i], 0);
+        memcpy(out + offsetof(MslCoreCompare, follower_state_flags) + i * 5,
+               state_flags, sizeof(state_flags));
     }
 
     (void) msl_core_write_items_into_zeroed(match, compare->items);
 }
+
+#ifdef MSL_CORE_HOSTED
+bool msl_camera_magnify_offscreen(int slot);
+bool msl_camera_subject_near_screen(CmSubject* box, float tolerance);
+
+// Whether this frame's display pass draws a fighter's model - its joints'
+// matrices set up by HSD_JObjDispAll and its kind's UnkMtxFunc0 run
+// (Jigglypuff's hat root copied from her part). Retail draws it:
+//  - on Fountain of Dreams, in the reflection first (grIzumi_801CCEA0 sets
+//    every fighter's render callback to ftDrawCommon_80080C28);
+//  - in the magnifier, a port's leader shown offscreen (ifMagnify_802FC618:
+//    the bit the draw before left and ftLib_80086ED0, the vanilla bit
+//    msl_camera_publish_match_visibility keeps), ftDrawCommon_80080C28;
+//    both of these draw what is neither invisible nor x221E_b5 nor x2226_b5;
+//  - in the main pass (ftDrawCommon_80080E18), one not asleep that
+//    ftLib_80086A8C passes - on the screen (the x221F_b0 that pass just
+//    left) or within 15 of it (Camera_80030CFC) - and neither invisible nor
+//    x221E_b5 (ftDrawCommon_800805C8).
+// A fighter off the top of the screen while it rebirths is drawn by none:
+// on diamond-platinum-682b9c84 Jigglypuff's hat stayed where she was KO'd
+// from 6274 on, and her hat's ribbons swung from there.
+// refs/melee/src/melee/ft/ftdrawcommon.c::{ftDrawCommon_80080E18,
+//     ftDrawCommon_800805C8,ftDrawCommon_80080C28}
+// refs/melee/src/melee/ft/ftlib.c::ftLib_80086A8C
+// refs/melee/src/melee/if/ifmagnify.c::ifMagnify_802FC618
+// refs/melee/src/melee/gr/grizumi.c::grIzumi_801CCEA0
+static bool msl_fighter_drawn(Fighter* fp)
+{
+    bool second = !fp->invisible && !fp->x221E_b5 && !fp->x2226_b5;
+
+    if (second && stage_info.internal_stage_id == IZUMI) {
+        return true;
+    }
+    if (second && !fp->x221F_b4 &&
+        msl_camera_magnify_offscreen(fp->player_id))
+    {
+        return true;
+    }
+    if (fp->x221F_b3 || fp->invisible || fp->x221E_b5) {
+        return false;
+    }
+    return !fp->x221F_b0 ||
+           msl_camera_subject_near_screen(fp->x890_cameraBox, 15.0F);
+}
+#endif
 
 static void publish_render_matrices_pass(HSD_JObj* jobj, u32 trsp_mask)
 {
@@ -2499,6 +2713,8 @@ int msl_core_match_step_finish(MslCoreMatch* match, uint32_t frame_seed)
     // refs/slippi-ssbm-asm/Recording/SendGamePostFrame.asm
     match->frame_id += 1;
     match->last_frame_seed = frame_seed;
+    // (the first frame's playback spawn correction has run: platform/slippi.c)
+    match->slippi.first_frame = 0;
     capture_output_positions(match);
 
     // The subsequent retail render pass invokes ftDrawCommon_80080E18.
@@ -2583,6 +2799,48 @@ int msl_core_match_step_finish(MslCoreMatch* match, uint32_t frame_seed)
                 HSD_JObjSetMtxDirty(hat);
                 publish_render_matrices(hat);
             }
+#ifdef MSL_CORE_HOSTED
+            // Jigglypuff's costume hat likewise (loaded with a viewer track
+            // only: ftPr_Init_8013C360): retail's display pass copies her part
+            // 6's world matrix onto the hat root (ftPr_Init_UnkMtxFunc0, under
+            // ftDrawCommon_800805C8 and the magnifier's and a mirror's
+            // ftDrawCommon_80080C28) whenever it draws her, and the hat's
+            // ribbons (ftCo_8009DC54's chains) swing from there on the next
+            // frame. Drawn: msl_fighter_drawn (x21FC_flag.b7, which
+            // Fighter_Create's byte 1 sets for good outside the debug menu, is
+            // not asked: this build's bitfield order puts that byte's bit at
+            // b0).
+            // refs/melee/src/melee/ft/chara/ftPurin/ftPr_Init.c::ftPr_Init_UnkMtxFunc0,
+            // refs/melee/src/melee/ft/ftdrawcommon.c::{ftDrawCommon_800805C8,
+            //   ftDrawCommon_80080C28}
+            if (msl_viewer_track_on && fp != NULL && fp->kind == FTKIND_PURIN &&
+                fp->fv.pr.x223C != NULL && fp->x2225_b2 &&
+                msl_fighter_drawn(fp))
+            {
+                HSD_JObj* hat = fp->fv.pr.x223C;
+                HSD_JObjCopyMtx(hat, HSD_JObjGetMtxPtr(fp->parts[FtPart_LLegJA].joint));
+                hat->flags |= JOBJ_USER_DEF_MTX | JOBJ_MTX_INDEP_PARENT |
+                              JOBJ_MTX_INDEP_SRT;
+                HSD_JObjSetMtxDirty(hat);
+                publish_render_matrices(hat);
+            }
+            // A drawn fighter's swinging chains: the display pass rebuilds
+            // their joints' matrices (the skinned meshes' envelopes) every
+            // frame, also on frames the solve skips (hitlag: Fighter_8006D9AC
+            // returns early) and after a motion's animation turned a link
+            // later in the frame. ftCo_8009CB40 re-anchors from these on the
+            // next ownership toggle (Marth's and Roy's capes leaving a clank's
+            // ReboundStop). Drawn: as for the hat above.
+            // refs/melee/src/melee/ft/ftdrawcommon.c::ftDrawCommon_800805C8,
+            // refs/melee/src/sysdolphin/baselib/mtx.c::HSD_MtxGetEnvelope
+            if (fp != NULL && fp->dynamics_num != 0 &&
+                msl_fighter_drawn(fp))
+            {
+                extern void msl_fighter_refresh_displayed_dynamics_matrices(
+                    Fighter * fp);
+                msl_fighter_refresh_displayed_dynamics_matrices(fp);
+            }
+#endif
             gobj = gobj->next;
         }
 #ifdef MSL_SUBSYSTEM_PROFILE
@@ -2628,6 +2886,27 @@ int msl_core_match_step(MslCoreMatch* match, const MslCoreInput* input,
                          msl_profile_cycles() - started);
 #endif
     return msl_core_match_step_finish(match, frame_seed);
+}
+
+int msl_core_stadium_state(const MslCoreMatch* match, int* phase, int* kind)
+{
+    Ground_GObj* gobj;
+    Ground* gp;
+
+    *phase = 0;
+    *kind = 5;
+    if (match->config.stage_id != MSL_CORE_STAGE_POKEMON_STADIUM) {
+        return 0;
+    }
+    msl_core_bind_match((MslCoreMatch*) match);
+    gobj = Ground_801C2BA4(2);
+    if (gobj == NULL || (gp = (Ground*) gobj->user_data) == NULL) {
+        return 0;
+    }
+    // Recording/Stages/SendStadiumInfo.asm reports these two halfwords.
+    *phase = gp->u.stadium.xDC;
+    *kind = gp->u.stadium.xDE;
+    return 1;
 }
 
 const MslCoreCompare* msl_core_match_output(const MslCoreMatch* match)

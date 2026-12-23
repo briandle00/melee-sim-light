@@ -20,6 +20,9 @@
 #include <sysdolphin/baselib/aobj.h>
 #include <sysdolphin/baselib/debug.h>
 #include <sysdolphin/baselib/mobj.h>
+#ifdef MSL_CORE_HOSTED
+#include "runtime/viewer_track.h"
+#endif
 
 /// @todo Belongs in #ftyoshiguard.c?
 /* 3B75C0 */ Vec3 const ftYs_Unk1_803B75C0 = { 0 };
@@ -437,6 +440,11 @@ void ftYs_Init_8012B8A4(HSD_GObj* gobj)
     float tempf =
         da->xC *
         (1.0f - (fp->shield_health / p_ftCommonData->x260_startShieldHealth));
+#ifdef MSL_CORE_HOSTED
+    if (msl_viewer_track_on) {
+        msl_viewer_track_egg(gobj, fp->shield_health);
+    }
+#endif
     ftYs_Init_8012B804(fp, (struct S_UNK_YOSHI1*) fp->x5AC.xC[0], tempf);
     ftYs_Init_8012B804(fp, (struct S_UNK_YOSHI1*) fp->x5AC.xC[1], tempf);
 }
@@ -445,6 +453,11 @@ void ftYs_Init_8012B918(HSD_GObj* gobj)
 {
     Fighter* fp = GET_FIGHTER(gobj);
 
+#ifdef MSL_CORE_HOSTED
+    if (msl_viewer_track_on) {
+        msl_viewer_track_egg(gobj, p_ftCommonData->x260_startShieldHealth);
+    }
+#endif
     ftYs_Init_8012B804(fp, (struct S_UNK_YOSHI1*) fp->x5AC.xC[0], 0.0F);
     ftYs_Init_8012B804(fp, (struct S_UNK_YOSHI1*) fp->x5AC.xC[1], 0.0F);
 }

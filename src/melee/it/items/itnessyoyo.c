@@ -16,6 +16,7 @@
 #include "lb/lb_00B0.h"
 #include "lb/lbvector.h"
 #include "mp/mpcoll.h"
+#include "runtime/viewer_track.h"
 
 #include <baselib/gobjobject.h>
 #include <baselib/gobjplink.h>
@@ -55,6 +56,9 @@ void it_802BE5D8(void* arg, float frame)
     lb_8000BA0C(jobj, 1.0F);
     HSD_JObjReqAnimAll(jobj, frame);
     HSD_JObjAnimAll(jobj);
+    if (msl_viewer_track_on) {
+        msl_viewer_track_lmat(gobj, jobj, frame);
+    }
 }
 
 static inline HSD_JObj* it_802BE65C_LoadString(Item* ip)

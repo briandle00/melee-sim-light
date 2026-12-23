@@ -15,6 +15,9 @@
 #include <baselib/jobj.h>
 #include <MSL/math_ppc.h>
 #include <MSL/trigf.h>
+#ifdef MSL_CORE_NATIVE
+#include "runtime/fighter_pose.h"
+#endif
 
 /* 08998C */ static bool fn_8008998C(Fighter* fp, IKState* ik, Vec3* normal);
 
@@ -130,9 +133,23 @@ void ft_80089B08(Fighter_GObj* gobj)
                 }
                 lbBgFlash_80020E38(ik.jobj2, &spA4, 0.34906584f, 0.34906584f,
                                    -1.0f);
+#ifdef MSL_CORE_NATIVE
+                {
+                    Quaternion solved0 = ik.jobj0->rotate;
+                    Quaternion solved1 = ik.jobj1->rotate;
+                    Quaternion solved2 = ik.jobj2->rotate;
+                    ik.jobj0->rotate = rot_save0;
+                    ik.jobj1->rotate = rot_save1;
+                    ik.jobj2->rotate = rot_save2;
+                    msl_fighter_pose_keep_solved(ik.jobj0, &solved0);
+                    msl_fighter_pose_keep_solved(ik.jobj1, &solved1);
+                    msl_fighter_pose_keep_solved(ik.jobj2, &solved2);
+                }
+#else
                 ik.jobj0->rotate = rot_save0;
                 ik.jobj1->rotate = rot_save1;
                 ik.jobj2->rotate = rot_save2;
+#endif
             }
             if (fp->x221C_u16_y & 1) {
                 ik.jobj0 =
@@ -165,9 +182,23 @@ void ft_80089B08(Fighter_GObj* gobj)
                 }
                 lbBgFlash_80020E38(ik.jobj2, &spA4, 0.34906584f, 0.34906584f,
                                    1.0f);
+#ifdef MSL_CORE_NATIVE
+                {
+                    Quaternion solved0 = ik.jobj0->rotate;
+                    Quaternion solved1 = ik.jobj1->rotate;
+                    Quaternion solved2 = ik.jobj2->rotate;
+                    ik.jobj0->rotate = rot_save3;
+                    ik.jobj1->rotate = rot_save4;
+                    ik.jobj2->rotate = rot_save5;
+                    msl_fighter_pose_keep_solved(ik.jobj0, &solved0);
+                    msl_fighter_pose_keep_solved(ik.jobj1, &solved1);
+                    msl_fighter_pose_keep_solved(ik.jobj2, &solved2);
+                }
+#else
                 ik.jobj0->rotate = rot_save3;
                 ik.jobj1->rotate = rot_save4;
                 ik.jobj2->rotate = rot_save5;
+#endif
             }
         }
         if (fp->x221C_u16_y & 4) {

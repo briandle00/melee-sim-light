@@ -24,7 +24,8 @@ from tools.validation.slpz import (
     resolve_replay_path,
     set_native_unorder_events,
 )
-from tools.validation.admission import gecko_codes, require_admissible, slippi_patches
+from tools.validation.admission import (gecko_codes, raw_player_levels, require_admissible,
+                                        slippi_patches, stadium_transformations)
 from tools.validation.stored import StoredSidecar, expected_stored
 from tools.validation.suite_io import ReplaySuite, display_path_under_repo, load_suite
 
@@ -345,13 +346,20 @@ def validate_one(
         raw = peppi_path.read_bytes()
         codes = gecko_codes(raw)
         stored = expected_stored(raw, stored_sidecar, ROOT)
+        start = with_human_levels(game.start, peppi_path)
+        # Pokemon Stadium runs under the patch set its gecko list names. One
+        # unfrozen outside both is inadmissible; a diagnostic run keeps it
+        # frozen.
+        stadium = 0
+        if game.start.get("stage") == 3:
+            stadium = stadium_transformations(game.start, codes) or 0
         metadata = game.metadata
         if played_on is not None:
             metadata = dict(metadata)
             metadata["playedOn"] = played_on
         result = native.validate_replay(
             game.frames,
-            game.start,
+            start,
             metadata,
             qemu=str(QEMU),
             sysroot=str(SYSROOT),
@@ -373,6 +381,7 @@ def validate_one(
             slippi_patches=slippi_patches(codes),
             jit_arithmetic=1 if jit_arithmetic == "split-fma" else 0,
             stored_expected=stored,
+            stadium_transformations=stadium,
         )
     result["admitted"] = not diagnostic
     result["diagnostic"] = diagnostic or signed_zero_equal or frames != 0 or start_frame is not None
@@ -380,6 +389,23 @@ def validate_one(
     result["jit_arithmetic"] = jit_arithmetic or "fma"
     result["end_to_end_seconds"] = time.perf_counter() - started
     return result
+
+
+def with_human_levels(start: dict, path: Path) -> dict:
+    """The start block with each human port's recorded level byte as
+    "human_level" (a human Ice Climber's Nana sets her AI up from it)."""
+    levels = raw_player_levels(path.read_bytes())
+    if levels is None:
+        return start
+    start = dict(start)
+    players = []
+    for player in start.get("players", []):
+        player = dict(player)
+        if player.get("type") == "Human":
+            player["human_level"] = levels["P1P2P3P4".index(str(player["port"])) // 2]
+        players.append(player)
+    start["players"] = players
+    return start
 
 
 def _parse_characters(value: str) -> frozenset[str]:

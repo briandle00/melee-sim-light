@@ -6,9 +6,12 @@
 #include "ef/types.h"
 #include "gr/ground.h"
 #include "lb/lb_00B0.h"
+#include "runtime/effect_pieces.h"
+#include "runtime/viewer_track.h"
 #include "lb/lbarchive.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +20,8 @@
 #include <baselib/jobj.h>
 #include <baselib/psstructs.h>
 #include <baselib/random.h>
+
+#include "Runtime/ps_probe.h"
 
 #ifdef MSL_CORE_NATIVE
 #include "platform/native_dat.h"
@@ -32,6 +37,110 @@ static _Thread_local MslCoreEffectState* msl_bound_effect_state;
 static void msl_effect_consume_bank_command(
     const MslCoreEffectGeneratorBank* data, int index);
 
+// Viewer track only: the models of the effect files other than the common
+// one's first 0x28 (the simulator draws for none of them). How many entries
+// each file's table has - read from the files by the viewer's own reader -
+// and, per model, how many draws its animation's first step makes.
+enum { MSL_EFFECT_MODELS_PER_FILE = 16, MSL_EFFECT_VIEW_BANKS = 50 };
+// psInitDataBankLoad's slot for the stage archive's map_ptcl (gameplay's
+// test in msl_effect_match_dptcl writes it as 0x1E).
+// refs/melee/src/melee/gr/ground.c::Ground_801C0800
+enum { MSL_CORE_EFFECT_STAGE_BANK = 0x1E };
+// Gameplay's own table (msl_effect_game_data_init) is a list written by
+// hand, a file added as each fighter's draws were needed, and one slot short
+// of the game's. For the viewer track and the particle probe every file of
+// the game's own list (efAsync_DatEntries: slot, file, table) that gameplay
+// left out is loaded here instead, so none can be missed again; gameplay's
+// table stays as it is, and so do its draws. (The menu's file, slot 31, is
+// not a match's.)
+// refs/melee/src/melee/ef/efasync.c::efAsync_DatEntries
+static MslCoreEffectGeneratorBank msl_effect_view_banks[MSL_EFFECT_VIEW_BANKS];
+static const struct {
+    int slot;
+    const char* file;
+    const char* table;
+} msl_effect_game_files[] = {
+    { 0, "/EfCoData.dat", "effCommonDataTable" }, { 1, "/EfMrData.dat", "effMarioDataTable" },
+    { 2, "/EfSsData.dat", "effSamusDataTable" }, { 3, "/EfFxData.dat", "effFoxDataTable" },
+    { 4, "/EfCaData.dat", "effCaptainDataTable" }, { 5, "/EfKbData.dat", "effKirbyDataTable" },
+    { 6, "/EfLkData.dat", "effLinkDataTable" }, { 7, "/EfPkData.dat", "effPikachuDataTable" },
+    { 8, "/EfDkData.dat", "effDonkeyDataTable" }, { 9, "/EfYsData.dat", "effYoshiDataTable" },
+    { 10, "/EfNsData.dat", "effNessDataTable" }, { 11, "/EfPrData.dat", "effPurinDataTable" },
+    { 12, "/EfKpData.dat", "effKoopaDataTable" }, { 13, "/EfMtData.dat", "effMewtwoDataTable" },
+    { 14, "/EfIcData.dat", "effIceclimberDataTable" }, { 15, "/EfPeData.dat", "effPeachDataTable" },
+    { 16, "/EfMsData.dat", "effMarsDataTable" }, { 17, "/EfZdData.dat", "effZeldaDataTable" },
+    { 18, "/EfLgData.dat", "effLuigiDataTable" }, { 19, "/EfGnData.dat", "effGanonDataTable" },
+    { 20, "/EfKbMs.dat", "effKirbyMarsDataTable" }, { 21, "/EfKbZd.dat", "effKirbyZeldaDataTable" },
+    { 32, "/EfKbMr.dat", "effKirbyMarioDataTable" }, { 33, "/EfKbFx.dat", "effKirbyFoxDataTable" },
+    { 34, "/EfKbSs.dat", "effKirbySamusDataTable" }, { 36, "/EfKbPk.dat", "effKirbyPikachuDataTable" },
+    { 37, "/EfKbLg.dat", "effKirbyLuigiDataTable" }, { 38, "/EfKbCa.dat", "effKirbyCaptainDataTable" },
+    { 39, "/EfKbDk.dat", "effKirbyDonkeyDataTable" }, { 41, "/EfKbKp.dat", "effKirbyKoopaDataTable" },
+    { 46, "/EfKbIc.dat", "effKirbyIceDataTable" }, { 47, "/EfKbGn.dat", "effKirbyGanonDataTable" },
+    { 48, "/EfKbFe.dat", "effKirbyEmblemDataTable" }, { 49, "/EfFeData.dat", "effEmblemDataTable" },
+};
+static const u8 msl_effect_model_counts[MSL_EFFECT_VIEW_BANKS] = {
+    // (every file of the game's list:
+    // 36, 41 and 46 have one entry, with no model in it)
+    [0] = 47, [1] = 2, [2] = 3, [3] = 6, [4] = 6, [5] = 9, [6] = 4, [7] = 5, [8] = 7,
+    [9] = 1, [10] = 3, [11] = 1, [12] = 3, [13] = 4, [14] = 1, [15] = 1,
+    [16] = 2, [17] = 7, [18] = 2, [19] = 6, [20] = 2, [21] = 2, [32] = 1,
+    [33] = 1, [34] = 1, [36] = 1, [37] = 1, [38] = 2, [39] = 2, [41] = 1,
+    [46] = 1, [47] = 2, [48] = 2, [49] = 2,
+};
+static u8 msl_effect_model_draws[MSL_EFFECT_VIEW_BANKS]
+                                [MSL_EFFECT_MODELS_PER_FILE];
+static u8* msl_effect_recording_draws;
+// (the common file's whole table: the simulator's own is its first 0x28)
+static EF_EffectDesc* msl_effect_common_models;
+static const MslCoreEffectData* msl_effect_tables;
+
+const EF_EffectDesc* msl_effect_model_table(int bank)
+{
+    if (bank == 0) {
+        return msl_effect_common_models;
+    }
+    if (bank < 0 || bank >= MSL_EFFECT_VIEW_BANKS) {
+        return NULL;
+    }
+    if (bank < MSL_CORE_EFFECT_BANK_CAPACITY && msl_effect_tables != NULL &&
+        msl_effect_tables->banks[bank].models != NULL)
+    {
+        return msl_effect_tables->banks[bank].models;
+    }
+    return msl_effect_view_banks[bank].models;
+}
+
+int msl_effect_view_only(int bank)
+{
+    return bank > 0 && bank < MSL_EFFECT_VIEW_BANKS &&
+           msl_effect_view_banks[bank].archive != NULL;
+}
+
+int msl_effect_model_count(int bank)
+{
+    if (bank < 0 || bank >= MSL_EFFECT_VIEW_BANKS) {
+        return 0;
+    }
+    return msl_effect_model_counts[bank];
+}
+
+int msl_effect_model_first_draws(int model_id)
+{
+    int bank = model_id / 1000;
+    int index = model_id % 1000;
+    // (the common file's from 0x28 on, kept from 0)
+    if (bank == 0) {
+        index -= MSL_CORE_EFFECT_COMMON_MODEL_CAPACITY;
+    }
+    if (model_id < 0 || index < 0 || bank < 0 ||
+        bank >= MSL_EFFECT_VIEW_BANKS ||
+        index >= MSL_EFFECT_MODELS_PER_FILE)
+    {
+        return 0;
+    }
+    return msl_effect_model_draws[bank][index];
+}
+
 static void msl_effect_record_model_generator(int link_no, int bank,
                                               int gfx_id, HSD_JObj* jobj)
 {
@@ -41,6 +150,12 @@ static void msl_effect_record_model_generator(int link_no, int bank,
 
     (void) link_no;
     (void) jobj;
+    if (msl_effect_recording_draws != NULL) {
+        if (msl_effect_generator_draws(bank, gfx_id)) {
+            ++*msl_effect_recording_draws;
+        }
+        return;
+    }
     if (data == NULL || data->recording_common_model < 0 ||
         data->recording_common_model >= MSL_CORE_EFFECT_COMMON_MODEL_CAPACITY)
     {
@@ -94,6 +209,16 @@ static void msl_effect_load_bank(MslCoreEffectData* data, int bank,
         fprintf(stderr, "%s has invalid %s command data\n", filename,
                 symbol);
         abort();
+    }
+    if (bank != 0 && msl_effect_model_counts[bank] != 0) {
+        // (viewer track only: a fighter's file's models, for the draws
+        // their animations' first steps make and for the particle probe)
+        effect_bank->models = msl_native_effect_models(
+            effect_bank->archive, symbol, msl_effect_model_counts[bank]);
+    }
+    if (bank == 0) {
+        msl_effect_common_models = msl_native_effect_models(
+            effect_bank->archive, symbol, msl_effect_model_counts[0]);
     }
     if (bank == 0) {
         effect_bank->models =
@@ -162,6 +287,30 @@ static void msl_effect_load_bank(MslCoreEffectData* data, int bank,
     }
 #endif
 }
+
+#ifdef MSL_CORE_NATIVE
+// Viewer track only: one of the files gameplay does not load.
+static void msl_effect_load_view_bank(int bank, const char* filename,
+                                      const char* symbol)
+{
+    MslCoreEffectGeneratorBank* view = &msl_effect_view_banks[bank];
+    memset(view, 0, sizeof(*view));
+    view->archive = lbArchive_LoadArchive(filename);
+    if (view->archive == NULL) {
+        return;
+    }
+    if (msl_native_effect_bank(view->archive, symbol, &view->count,
+                               &view->id_base, &view->commands) != 0)
+    {
+        view->count = 0;
+        view->commands = NULL;
+    }
+    if (msl_effect_model_counts[bank] != 0) {
+        view->models = msl_native_effect_models(view->archive, symbol,
+                                                msl_effect_model_counts[bank]);
+    }
+}
+#endif
 
 void msl_effect_projection_bind(const MslCoreEffectData* data,
                                 MslCoreEffectState* state)
@@ -237,6 +386,19 @@ void msl_effect_game_data_init(MslCoreEffectData* data)
     msl_effect_load_bank(data, 46, "/EfKbIc.dat", "effKirbyIceDataTable");
     msl_effect_load_bank(data, 47, "/EfKbGn.dat", "effKirbyGanonDataTable");
     msl_effect_load_bank(data, 48, "/EfKbFe.dat", "effKirbyEmblemDataTable");
+#ifdef MSL_CORE_NATIVE
+    memset(msl_effect_view_banks, 0, sizeof(msl_effect_view_banks));
+    if (getenv("MSL_VIEWER_TRACK") != NULL) {
+        size_t k;
+        for (k = 0; k < sizeof(msl_effect_game_files) / sizeof(msl_effect_game_files[0]); ++k) {
+            int slot = msl_effect_game_files[k].slot;
+            if (slot >= MSL_CORE_EFFECT_BANK_CAPACITY || data->banks[slot].archive == NULL) {
+                msl_effect_load_view_bank(slot, msl_effect_game_files[k].file,
+                                          msl_effect_game_files[k].table);
+            }
+        }
+    }
+#endif
     // efLib_Create queues each common model's frame-zero animation, and both
     // efAsync_Dispatch and efSync_Spawn drain that queue before returning.
     // Record its data-defined DPtcl generator events once while allocation is
@@ -251,6 +413,34 @@ void msl_effect_game_data_init(MslCoreEffectData* data)
          model_id < MSL_CORE_EFFECT_COMMON_MODEL_CAPACITY; ++model_id)
     {
         msl_effect_record_model_start(data, model_id);
+    }
+    // (viewer track only: the other files' models' first steps, counted)
+    msl_effect_tables = data;
+    for (int bank = 0; bank < MSL_EFFECT_VIEW_BANKS; ++bank) {
+        const EF_EffectDesc* table = msl_effect_model_table(bank);
+        int first = bank == 0 ? MSL_CORE_EFFECT_COMMON_MODEL_CAPACITY : 0;
+        for (int model = first; table != NULL &&
+                                model < msl_effect_model_counts[bank] &&
+                                model - first < MSL_EFFECT_MODELS_PER_FILE;
+             ++model)
+        {
+            const EF_EffectDesc* desc = &table[model];
+            HSD_JObj* jobj;
+            msl_effect_model_draws[bank][model - first] = 0;
+            if (desc->model_desc.joint == NULL ||
+                (jobj = HSD_JObjLoadJoint(desc->model_desc.joint)) == NULL)
+            {
+                continue;
+            }
+            HSD_JObjAddAnimAll(jobj, desc->model_desc.animjoint,
+                               desc->model_desc.matanim_joint,
+                               desc->model_desc.shapeanim_joint);
+            HSD_JObjReqAnimAll(jobj, 0.0F);
+            msl_effect_recording_draws = &msl_effect_model_draws[bank][model - first];
+            HSD_JObjAnimAll(jobj);
+            msl_effect_recording_draws = NULL;
+            HSD_JObjRemoveAll(jobj);
+        }
     }
     HSD_JObjSetDPtclCallback(NULL);
 }
@@ -307,6 +497,20 @@ int msl_effect_load_stage_bank(MslCoreEffectData* data,
 static void msl_effect_match_dptcl(int link_no, int bank, int gfx_id,
                                    HSD_JObj* jobj)
 {
+    if (msl_viewer_track_on) {
+        msl_viewer_track_gen(bank, gfx_id, jobj);
+        // (the probe's real one, from the state the game makes it with. A
+        // stage's key is drawn for below; another file's is a draw the
+        // simulator leaves out)
+        if (bank == MSL_CORE_EFFECT_STAGE_BANK) {
+            msl_particle_probe_stage(MSL_PROBE_STAGE_JOINT, gfx_id, bank, NULL,
+                                     jobj, msl_viewer_track_state(), 0);
+        } else {
+            msl_particle_probe_key(bank, gfx_id, jobj,
+                                   msl_viewer_track_state());
+            msl_viewer_track_skipped(bank, gfx_id);
+        }
+    }
     if (bank != 0x1E || msl_bound_effect_state == NULL) {
         return;
     }
@@ -320,6 +524,11 @@ static void msl_effect_match_dptcl(int link_no, int bank, int gfx_id,
         msl_effect_consume_bank_command(&data, gfx_id);
     }
 #endif
+}
+
+void msl_effect_probe_dptcl(void (*callback)(int, int, int, HSD_JObj*))
+{
+    HSD_JObjSetDPtclCallback(callback != NULL ? callback : msl_effect_match_dptcl);
 }
 
 void msl_effect_install_match_callbacks(void)
@@ -392,6 +601,54 @@ static void msl_effect_release(MslCoreEffectQueueNode* node)
 {
     node->next = msl_effect_free;
     msl_effect_free = node;
+}
+
+const MslCoreEffectGeneratorBank* msl_effect_probe_bank(int bank)
+{
+    // (the stage's own: the running stage's map_ptcl)
+    if (bank == MSL_CORE_EFFECT_STAGE_BANK) {
+#ifdef MSL_CORE_NATIVE
+        if (msl_bound_effect_data == NULL ||
+            (u32) stage_info.internal_stage_id >=
+                sizeof(msl_bound_effect_data->stage_banks) /
+                    sizeof(msl_bound_effect_data->stage_banks[0]))
+        {
+            return NULL;
+        }
+        return &msl_bound_effect_data->stage_banks[stage_info.internal_stage_id];
+#else
+        return NULL;
+#endif
+    }
+    if (msl_effect_view_only(bank)) {
+        return &msl_effect_view_banks[bank];
+    }
+    if (msl_bound_effect_data == NULL || bank < 0 ||
+        bank >= (int) (sizeof(msl_effect_banks) / sizeof(msl_effect_banks[0])))
+    {
+        return NULL;
+    }
+    return &msl_effect_banks[bank];
+}
+
+int msl_particle_probe_stage_id(void)
+{
+    return (int) stage_info.internal_stage_id;
+}
+
+int msl_effect_generator_draws(int bank, int generator_id)
+{
+    const MslCoreEffectGeneratorBank* data = msl_effect_probe_bank(bank);
+    const HSD_PSCmdList* command;
+
+    if (data == NULL || data->commands == NULL ||
+        generator_id < data->id_base || generator_id >= data->count)
+    {
+        return 0;
+    }
+    command = data->commands[generator_id - data->id_base];
+    return command != NULL && !(command->kind & 0x100) &&
+           command->random >= 0.0F;
 }
 
 static void msl_effect_consume_generator_rng(s32 generator_id)
@@ -579,9 +836,86 @@ static void msl_effect_consume_common_dispatch_generator(s32 gfx_id)
     }
 }
 
+// Viewer track only (runtime/effect_pieces.c): the random numbers a real
+// creation of this generator, or of this common model, draws.
+void msl_effect_pieces_consume_generator(s32 generator_id)
+{
+    msl_effect_consume_generator_rng(generator_id);
+}
+
+void msl_effect_pieces_consume_model(int model_id)
+{
+    msl_effect_consume_common_model_start(model_id);
+}
+
+// Viewer track only: a queued spawn's arguments, by its queue node, for
+// the pieces it makes when it is processed (not part of the match state).
+static _Thread_local struct {
+    Vec3 params;
+    float extra1;
+    float extra2;
+} msl_effect_piece_args[MSL_CORE_EFFECT_QUEUE_CAPACITY];
+
+// Viewer track only: a vararg that should be a pointer, or NULL when it
+// cannot be one. A float passed by value arrives as a double whose bits
+// are far above user-space addresses; NULL and misaligned values are out.
+static const void* msl_effect_plausible(void* p)
+{
+    uintptr_t v = (uintptr_t) p;
+    if (v < 0x10000U || (v & 3U) != 0) {
+        return NULL;
+    }
+#if UINTPTR_MAX > 0xFFFFFFFFU
+    if (v >= ((uintptr_t) 1 << 47)) {
+        return NULL;
+    }
+#endif
+    return p;
+}
+
+// Viewer track only: a float vararg slot. Retail passes f32*; some decomp
+// call sites pass the float itself, which arrives promoted to double. A
+// plausible pointer is read through; otherwise the slot is taken as a
+// double when that gives a finite, reasonably sized value.
+static float msl_effect_float_arg(uint64_t bits)
+{
+    const void* p = msl_effect_plausible((void*) (uintptr_t) bits);
+    double d;
+    if (p != NULL) {
+        return *(const f32*) p;
+    }
+    memcpy(&d, &bits, sizeof(d));
+    if (d == d && d > -1.0e7 && d < 1.0e7) {
+        return (float) d;
+    }
+    return 0.0F;
+}
+
+// Set while a queued efAsync effect is processed, whose spawn the viewer
+// track already recorded at the efAsync_Spawn call.
+static int msl_effect_processing_queued;
+
 void* efSync_Spawn(s32 gfx_id, HSD_GObj* gobj, ...)
 {
-    (void) gobj;
+    if (msl_viewer_track_on && !msl_effect_processing_queued) {
+        va_list args;
+        void* first;
+        va_start(args, gobj);
+        first = va_arg(args, void*);
+        va_end(args);
+        // Generators take a position (efLib_CreateGenerator); the other
+        // dispatches take the joint they attach to first.
+        if (gfx_id < 0x250 || gfx_id / 1000 == 0x1E) {
+            msl_viewer_track_fx(gobj, gfx_id, NULL,
+                                msl_effect_plausible(first), 0.0F, 0.0F);
+        } else {
+            msl_viewer_track_fx(gobj, gfx_id, (HSD_JObj*) first, NULL, 0.0F,
+                                0.0F);
+        }
+        va_start(args, gobj);
+        msl_effect_pieces(gfx_id, gobj, args);
+        va_end(args);
+    }
     // Visual objects are excluded, but immediate generator initialization and
     // explicit dispatch randomness share the gameplay HSD stream. The lookup
     // above reads `kind` and `random` directly from EfCoData/EfFxData and
@@ -754,7 +1088,17 @@ static void msl_effect_process(HSD_GObj* gobj, MslCoreEffectQueueNode* node)
         lb_8000B1CC(node->jobj, &node->params, &position);
         Camera_80030E44(node->gfx_id, &position);
     } else {
+        if (msl_viewer_track_on) {
+            int slot = (int) (node - msl_effect_nodes);
+            msl_effect_pieces_deferred(gobj, node->gfx_id, node->spawn_kind,
+                                       node->jobj,
+                                       &msl_effect_piece_args[slot].params,
+                                       msl_effect_piece_args[slot].extra1,
+                                       msl_effect_piece_args[slot].extra2);
+        }
+        msl_effect_processing_queued = 1;
         efSync_Spawn(node->gfx_id, gobj);
+        msl_effect_processing_queued = 0;
     }
 }
 
@@ -789,6 +1133,54 @@ void efAsync_Spawn(HSD_GObj* gobj, void* queue_head, u32 spawn_kind,
     node->spawn_kind = spawn_kind;
     node->gfx_id = gfx_id;
     node->jobj = jobj;
+    if (msl_viewer_track_on) {
+        // The arguments as efasync.c::efAsync_Spawn reads them per kind.
+        // Some decomp call sites pass floats (promoted to double) where
+        // retail passes f32*; msl_effect_float_arg takes either. A Vec3 the
+        // call passes by value arrives by reference on this ABI.
+        va_list args;
+        const Vec3* at = NULL;
+        float a0 = 0.0F;
+        float a1 = 0.0F;
+        va_start(args, jobj);
+        switch (spawn_kind) {
+        case EF_SPAWN_POS_OFFSET:
+        case EF_SPAWN_ATTACH_OFFSET:
+        case EF_SPAWN_CAMERA_SHAKE:
+            at = msl_effect_plausible(va_arg(args, void*));
+            break;
+        case EF_SPAWN_ATTACH_PARAM:
+        case EF_SPAWN_POS_PARAM:
+            a0 = msl_effect_float_arg(va_arg(args, uint64_t));
+            break;
+        case EF_SPAWN_POS_OFFSET_PARAM:
+            at = msl_effect_plausible(va_arg(args, void*));
+            a0 = msl_effect_float_arg(va_arg(args, uint64_t));
+            break;
+        case EF_SPAWN_POS_OFFSET_PARAM2:
+            at = msl_effect_plausible(va_arg(args, void*));
+            a0 = msl_effect_float_arg(va_arg(args, uint64_t));
+            a1 = msl_effect_float_arg(va_arg(args, uint64_t));
+            break;
+        default:
+            break;
+        }
+        va_end(args);
+        msl_viewer_track_fx(gobj, (s32) gfx_id, jobj, at,
+                            a0, a1);
+        {
+            int slot = (int) (node - msl_effect_nodes);
+            Vec3 none = { 0.0F, 0.0F, 0.0F };
+            msl_effect_piece_args[slot].params = at != NULL ? *at : none;
+            if (spawn_kind == EF_SPAWN_ATTACH_PARAM ||
+                spawn_kind == EF_SPAWN_POS_PARAM)
+            {
+                msl_effect_piece_args[slot].params.x = a0;
+            }
+            msl_effect_piece_args[slot].extra1 = a0;
+            msl_effect_piece_args[slot].extra2 = a1;
+        }
+    }
     if (spawn_kind == EF_SPAWN_CAMERA_SHAKE) {
         va_list args;
         va_start(args, jobj);

@@ -23,21 +23,36 @@ enum {
 };
 
 #if defined(MSL_CORE_NATIVE) && !defined(MSL_CORE_WASM)
+// A live part keeps its source flags_b0/flags_b5 on its pose node (the hot
+// animation walk reads them there). A cold part has no pose node: its flags
+// stay in its FighterBone, as retail keeps every part's. Kirby's copy-hat
+// accessories are cold yet carry a swinging chain whose root retail marks
+// flags_b0 (ftCo_8009D81C, ftCo_8009DB50); that bit keeps the root out of
+// the motion blend and SRT copy (ftAnim_8006FE9C, ftAnim_8006FF74) while
+// the links after it are blended.
+// refs/melee/src/melee/ft/ftanim.c::{ftAnim_8006FE9C,ftAnim_8006FF74}
+// refs/melee/src/melee/ft/ftdynamics.c::{ftCo_8009D81C,ftCo_8009DB50}
+#define msl_fighter_part_is_cold(fp, part)                                   \
+    (((fp)->parts[(part)].joint->flags & JOBJ_MSL_GAMEPLAY_COLD) != 0)
 #define msl_fighter_part_anim_flags(fp, part)                                \
-    (((fp)->parts[(part)].joint->flags & JOBJ_MSL_GAMEPLAY_COLD)             \
-         ? 0                                                                 \
-         : ((MslFighterPoseJoint*) (fp)->parts[(part)].joint->aobj)          \
-               ->part_anim_flags)
+    (((MslFighterPoseJoint*) (fp)->parts[(part)].joint->aobj)               \
+         ->part_anim_flags)
 #define msl_fighter_part_flag_b0(fp, part)                                   \
-    ((msl_fighter_part_anim_flags((fp), (part)) &                            \
-      MSL_FIGHTER_POSE_PART_FLAG_B0) != 0)
+    (msl_fighter_part_is_cold((fp), (part))                                  \
+         ? ((fp)->parts[(part)].flags_b0 != 0)                               \
+         : ((msl_fighter_part_anim_flags((fp), (part)) &                     \
+             MSL_FIGHTER_POSE_PART_FLAG_B0) != 0))
 #define msl_fighter_part_flag_b5(fp, part)                                   \
-    ((msl_fighter_part_anim_flags((fp), (part)) &                            \
-      MSL_FIGHTER_POSE_PART_FLAG_B5) != 0)
+    (msl_fighter_part_is_cold((fp), (part))                                  \
+         ? ((fp)->parts[(part)].flags_b5 != 0)                               \
+         : ((msl_fighter_part_anim_flags((fp), (part)) &                     \
+             MSL_FIGHTER_POSE_PART_FLAG_B5) != 0))
 #define msl_fighter_set_part_flag_b0(fp, part, value)                        \
     do {                                                                      \
         bool msl_part_value = (value);                                        \
-        if (!((fp)->parts[(part)].joint->flags & JOBJ_MSL_GAMEPLAY_COLD)) {   \
+        if (msl_fighter_part_is_cold((fp), (part))) {                         \
+            (fp)->parts[(part)].flags_b0 = msl_part_value;                    \
+        } else {                                                              \
             HSD_JObj* msl_part_joint = (fp)->parts[(part)].joint;             \
             MslFighterPoseJoint* msl_part_pose =                              \
                 (MslFighterPoseJoint*) msl_part_joint->aobj;                  \
@@ -50,7 +65,9 @@ enum {
 #define msl_fighter_set_part_flag_b5(fp, part, value)                        \
     do {                                                                      \
         bool msl_part_value = (value);                                        \
-        if (!((fp)->parts[(part)].joint->flags & JOBJ_MSL_GAMEPLAY_COLD)) {   \
+        if (msl_fighter_part_is_cold((fp), (part))) {                         \
+            (fp)->parts[(part)].flags_b5 = msl_part_value;                    \
+        } else {                                                              \
             HSD_JObj* msl_part_joint = (fp)->parts[(part)].joint;             \
             MslFighterPoseJoint* msl_part_pose =                              \
                 (MslFighterPoseJoint*) msl_part_joint->aobj;                  \

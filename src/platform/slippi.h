@@ -20,6 +20,10 @@ typedef struct MslCoreSlippiState {
     u8 fod_platform_changed_mask;
     u8 dreamland_whispy_direction;
     u8 fighter_pre_random_seed_pending;
+    // Set until the replay's first frame (-123) has run: Slippi playback's
+    // spawn correction (msl_slippi_first_frame_correction) runs on that frame
+    // only.
+    u8 first_frame;
     u32 fighter_pre_random_seed;
     MslReplayCpuInput cpu_inputs[MSL_CORE_MAX_PLAYERS];
 } MslCoreSlippiState;
@@ -32,6 +36,7 @@ bool msl_slippi_fod_platform_height(u8 platform, f32 source_height,
 bool msl_slippi_dreamland_whispy_direction(u8* direction);
 void msl_slippi_apply_fighter_pre_random_seed(void);
 void msl_slippi_apply_cpu_input(struct Fighter* fp);
+void msl_slippi_first_frame_correction(struct Fighter* fp);
 void msl_slippi_lcancel_set(struct Fighter* fp, u8 value);
 u8 msl_slippi_lcancel_get(const MslCoreSlippiState* state,
                          const struct Fighter* fp);

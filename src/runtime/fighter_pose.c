@@ -5,6 +5,7 @@
 #include "platform/native_dat.h"
 #endif
 #include "runtime/context.h"
+#include "runtime/viewer_track.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -110,13 +111,17 @@ int msl_fighter_pose_init(MslFighterPose* pose, uint8_t player_count)
 {
 #ifdef MSL_CORE_NATIVE
     pose->joint_capacity =
-        MSL_FIGHTER_POSE_JOINTS_PER_PLAYER * player_count;
+        (msl_viewer_track_on ? MSL_FIGHTER_POSE_TRACK_JOINTS_PER_PLAYER
+                             : MSL_FIGHTER_POSE_JOINTS_PER_PLAYER) *
+        player_count;
     pose->joints = HSD_MemAllocReloc(
         sizeof(*pose->joints) * pose->joint_capacity,
         MSL_RELOC_FIGHTER_POSE_JOINT, pose->joint_capacity,
         sizeof(*pose->joints), 0);
     pose->track_capacity =
-        MSL_FIGHTER_POSE_TRACKS_PER_PLAYER * player_count;
+        (msl_viewer_track_on ? MSL_FIGHTER_POSE_TRACK_TRACKS_PER_PLAYER
+                             : MSL_FIGHTER_POSE_TRACKS_PER_PLAYER) *
+        player_count;
     pose->tracks = HSD_MemAllocReloc(
         sizeof(*pose->tracks) * pose->track_capacity,
         MSL_RELOC_FIGHTER_POSE_TRACK, pose->track_capacity,
@@ -337,8 +342,11 @@ void msl_fighter_pose_set_root_position(HSD_JObj* root, const Vec3* position)
         if (HSD_JObjMtxIsDirty(joint)) {
             continue;
         }
+        // (a leg whose matrix is still the ground IK's, ft_80089B08: the
+        // game's HSD_JObjSetTranslate dirties it with the rest, so it is made
+        // again from its own turns, not moved)
         if (joint->robj != NULL || (joint->flags & JOBJ_JOINT) != 0 ||
-            (joint->flags & JOBJ_MTX_INDEP_SRT))
+            (joint->flags & JOBJ_MTX_INDEP_SRT) || (node - 1)->solved_mtx)
         {
             HSD_JObjSetMtxDirty(joint);
             continue;
@@ -359,6 +367,42 @@ void msl_fighter_pose_set_root_position(HSD_JObj* root, const Vec3* position)
                 fmaf(1.0F, joint->parent->mtx[row][3], value);
         }
     }
+}
+
+// ft_80089B08 solves a leg on the floor (lbBgFlash_80021410,
+// lbBgFlash_80020E38), makes its matrices (HSD_JObjSetupMatrix) and puts the
+// turns back with a plain store: the joint is not dirty, so the solved matrix
+// is the one the frame draws and collides with until something dirties the
+// joint. `solved` is the turn the matrix was made from; nothing is kept when
+// it is the turn put back or the matrix is to be made again anyway.
+// refs/melee/src/melee/ft/ft_0899.c::ft_80089B08
+void msl_fighter_pose_keep_solved(HSD_JObj* joint, const Quaternion* solved)
+{
+    MslFighterPoseJoint* node = pose_joint(joint);
+    if (node == NULL || HSD_JObjMtxIsDirty(joint) ||
+        memcmp(solved, &joint->rotate, sizeof(*solved)) == 0)
+    {
+        return;
+    }
+    node->solved_mtx = 1;
+    if (msl_viewer_track_on) {
+        msl_viewer_track_solved(joint, solved);
+    }
+}
+
+void msl_fighter_pose_clear_solved(HSD_JObj* joint)
+{
+    MslFighterPoseJoint* node = pose_joint(joint);
+    if (node != NULL) {
+        node->solved_mtx = 0;
+    }
+}
+
+bool msl_fighter_pose_solved(const HSD_JObj* joint)
+{
+    MslFighterPoseJoint* node = pose_joint(joint);
+    return node != NULL && node->solved_mtx && !HSD_JObjMtxIsDirty(
+                                                   (HSD_JObj*) joint);
 }
 
 bool msl_fighter_pose_transform_point(HSD_JObj* joint, const Vec3* local,
@@ -489,6 +533,7 @@ static void setup_euler_matrix(HSD_JObj* joint, const float sin_xyz[3],
     HSD_MtxSRTConcatTrig(joint->mtx, joint->parent->mtx, &joint->scale,
                          &joint->translate, parent_scale, sin_xyz, cos_xyz);
     joint->flags &= ~JOBJ_MTX_DIRTY;
+    msl_fighter_pose_clear_solved(joint);
 }
 
 void msl_fighter_pose_transform_origins(HSD_JObj* const joints[6],
@@ -565,6 +610,7 @@ static void release_joint(MslFighterPoseJoint* node)
     node->program_is_figa = 0;
     node->program_filtered = 0;
     node->decoder_synced = 0;
+    node->solved_mtx = 0;
     if (node->path != NULL) {
         HSD_JObjUnref(node->path);
         node->path = NULL;

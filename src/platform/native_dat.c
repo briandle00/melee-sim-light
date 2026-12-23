@@ -1482,7 +1482,13 @@ static void* translate_fighter_common_public(MslNativeArchive* context,
         // refs/melee/src/melee/ft/ft_0D4D.c::ftCo_800D4FF4
         msl_dat_root_Fighter_804D6534_t,
         msl_dat_root_MslDatVec2Pointer,
-        msl_dat_root_MslDatByte,
+        // Pointers 10 and 11 are one (list, length) pair each: the shake of
+        // a held fighter that mashes and of a smash charge. Fighter_804D652C_t
+        // has Fighter_804D6528_t's layout; as bytes the pair kept the file's
+        // 32-bit words and ftCommon_InitGrab read its length past them.
+        // refs/melee/src/melee/ft/ftcommon.c::{ftCommon_InitGrab,
+        //   ftCommon_GrabMash,ftCommon_8008021C}
+        msl_dat_root_Fighter_804D6528_t,
         msl_dat_root_Fighter_804D6528_t,
         msl_dat_root_Fighter_804D6524_t,
         msl_dat_root_Fighter_804D6520_t,
@@ -1506,6 +1512,28 @@ static void* translate_fighter_common_public(MslNativeArchive* context,
                             ? translate_fighter_cpu_tables(context, target)
                             : translate_target(context, target,
                                                element_types[i]);
+        }
+    }
+    // Pointer 9 (Fighter_804D6530, the hit's model shake) is three pairs of
+    // a table of offsets and that table's length: air, ground, electric. As
+    // pointers the three lengths (plain words, no relocation) came out null,
+    // so ftCo_8009064C stored a length of 0 and Fighter_procUpdate put the
+    // shake's index back to 0 every frame: the shake stood on its table's
+    // first entry. The lengths are the file's own words, kept in the odd
+    // slots as the game's code reads them. Only the model's shake reads
+    // this; gameplay does not.
+    // refs/melee/src/melee/ft/chara/ftCommon/ftCo_DamageFall.c::{
+    //   ftCo_8009064C,ftCo_80090690}, refs/melee/src/melee/ft/fighter.c
+    {
+        uint32_t target = raw_pointer(context, offset + 9 * 4);
+        void** pairs = result[9];
+        if (target != UINT32_MAX && pairs != NULL &&
+            next_boundary(context, target) - target >= 24)
+        {
+            for (i = 0; i < 3; ++i) {
+                pairs[i * 2 + 1] = (void*) (uintptr_t) read_be32(
+                    context->data + target + (i * 2 + 1) * 4);
+            }
         }
     }
     return result;
@@ -2124,6 +2152,56 @@ void msl_native_archive_locate_extern(HSD_Archive* archive,
     }
 }
 
+// The particle probe's (sysdolphin/baselib/ps_probe.c): each translated
+// command's script. The translation keeps a command's header only (the
+// headless core runs no particle scripts); the probe runs them, so with
+// MSL_PARTICLE_PROBE set the bytes after the header are kept beside it.
+typedef struct MslParticleScript {
+    const HSD_PSCmdList* command;
+    uint8_t* bytes;
+    uint32_t size;
+} MslParticleScript;
+static MslParticleScript* particle_scripts;
+static size_t particle_script_count;
+static size_t particle_script_capacity;
+
+static void note_particle_script(const HSD_PSCmdList* command,
+                                 const uint8_t* bytes, uint32_t size)
+{
+    MslParticleScript* slot;
+    const char* on = getenv("MSL_PARTICLE_PROBE");
+
+    if (on == NULL || on[0] == '\0' || command == NULL) {
+        return;
+    }
+    if (particle_script_count == particle_script_capacity) {
+        particle_script_capacity =
+            particle_script_capacity ? particle_script_capacity * 2 : 1024;
+        particle_scripts =
+            realloc(particle_scripts,
+                    particle_script_capacity * sizeof(*particle_scripts));
+    }
+    slot = &particle_scripts[particle_script_count++];
+    slot->command = command;
+    slot->size = size;
+    slot->bytes = malloc(size ? size : 1);
+    memcpy(slot->bytes, bytes, size);
+}
+
+const uint8_t* msl_native_particle_script(const HSD_PSCmdList* command,
+                                          uint32_t* size)
+{
+    size_t i;
+    // (the newest first: an archive loaded again is translated again)
+    for (i = particle_script_count; i > 0; --i) {
+        if (particle_scripts[i - 1].command == command) {
+            *size = particle_scripts[i - 1].size;
+            return particle_scripts[i - 1].bytes;
+        }
+    }
+    return NULL;
+}
+
 // psInitDataBankLoad's command bank: version 0 lists [0, count); versions
 // 0x40..0x43 list [first, first + count) and are indexed by the full id.
 // refs/melee/src/sysdolphin/baselib/particle.c::psInitDataBankLoad
@@ -2165,8 +2243,24 @@ static int msl_translate_particle_bank(MslNativeArchive* context, uint32_t bank,
             context->data + entries +
             (version == 0 ? i : i - first_count) * 4);
         if (relative != 0) {
+            // (its script runs to the next command's header, or the data's end)
+            uint32_t start = bank + relative + 0x3C;
+            uint32_t end = context->data_size;
+            uint32_t j;
             result[i - *id_base] = translate_target_count(
                 context, bank + relative, msl_dat_root_HSD_PSCmdList, 1);
+            for (j = version == 0 ? 0 : first_count; j < total; ++j) {
+                uint32_t other = read_be32(
+                    context->data + entries +
+                    (version == 0 ? j : j - first_count) * 4);
+                if (other != 0 && bank + other >= start && bank + other < end) {
+                    end = bank + other;
+                }
+            }
+            if (start <= context->data_size) {
+                note_particle_script(result[i - *id_base], context->data + start,
+                                     end - start);
+            }
         }
     }
     *count = (int) total;

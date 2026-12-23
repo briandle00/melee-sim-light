@@ -24,4 +24,8 @@
 mp_UnkStruct0* msl_mp_floor_islands(void);
 
 extern mpIsland_Palette mpIsland_TerrainPalette;
+#ifdef MSL_CORE_HOSTED
+void msl_mpisland_reserve(int count);
+#endif
+
 #endif

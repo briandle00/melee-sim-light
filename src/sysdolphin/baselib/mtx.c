@@ -82,23 +82,18 @@ void HSD_MtxInverse(Mtx src, Mtx dest)
 }
 
 /// https://decomp.me/scratch/kalJY
+// GALE01 0x80379598-0x80379A1C: each cofactor one fmsubs (or fnmsubs) on a
+// rounded product, times 1 / det; each translation's inner part fmsubs, then
+// fnmsubs; each entry an fmuls and two fmadds, the translation's then an
+// fadds. (The C expressions unfused were a few ulps away: the ground IK's
+// leg matrices, fn_80020AEC, and the RObj limits make theirs with it.)
 void HSD_MtxInverseConcat(Mtx inv, Mtx src, Mtx dest)
 {
     Mtx m;
     f32 det;
-    f32 temp1;
-    f32 temp2;
-    f32 temp3;
-    f32 temp4;
-    f32 temp5;
-    f32 temp6;
-    f32 temp7;
-    f32 temp8;
-    f32 temp9;
-    f32 temp10;
-    f32 temp11;
-    f32 temp12;
-    f32 new_var; ///< @todo try to get rid of this
+    f32 t[12];
+    int r;
+    int k;
 
     det = HSD_CalcDeterminantMatrix3x4(inv);
 
@@ -106,79 +101,44 @@ void HSD_MtxInverseConcat(Mtx inv, Mtx src, Mtx dest)
         if (src != dest) {
             MTXCopy(src, dest);
         }
-    } else {
-        det = 1.0f / det;
-        temp1 = ((inv[1][1] * inv[2][2]) - (inv[2][1] * inv[1][2])) * det;
-        temp2 = (-((inv[0][1] * inv[2][2]) - (inv[2][1] * inv[0][2]))) * det;
-        new_var = inv[1][1];
-        temp3 = (-((inv[1][0] * inv[2][2]) - (inv[2][0] * inv[1][2]))) * det;
-        temp7 = ((inv[0][1] * inv[1][2]) - (new_var * inv[0][2])) * det;
-        temp4 = ((inv[0][0] * inv[2][2]) - (inv[2][0] * inv[0][2])) * det;
-        temp8 = (-((inv[0][0] * inv[1][2]) - (inv[1][0] * inv[0][2]))) * det;
-        temp5 = ((inv[1][0] * inv[2][1]) - (inv[2][0] * new_var)) * det;
-        temp6 = (-((inv[0][0] * inv[2][1]) - (inv[2][0] * inv[0][1]))) * det;
-        temp9 = ((inv[0][0] * inv[1][1]) - (inv[1][0] * inv[0][1])) * det;
-        temp10 = -((temp7 * inv[2][3]) -
-                   (((-temp1) * inv[0][3]) - (temp2 * inv[1][3])));
-        temp11 = -((temp8 * inv[2][3]) -
-                   (((-temp3) * inv[0][3]) - (temp4 * inv[1][3])));
-        temp12 = -((temp9 * inv[2][3]) -
-                   (((-temp5) * (new_var = inv[0][3])) - (temp6 * inv[1][3])));
-
-        if (inv == dest || src == dest) {
-            m[0][0] =
-                temp7 * src[2][0] + (temp1 * src[0][0] + temp2 * src[1][0]);
-            m[0][1] =
-                temp7 * src[2][1] + (temp1 * src[0][1] + temp2 * src[1][1]);
-            m[0][2] =
-                temp7 * src[2][2] + (temp1 * src[0][2] + temp2 * src[1][2]);
-            m[0][3] = temp7 * src[2][3] +
-                      (temp1 * src[0][3] + temp2 * src[1][3]) + temp10;
-            m[1][0] =
-                temp8 * src[2][0] + (temp3 * src[0][0] + temp4 * src[1][0]);
-            m[1][1] =
-                temp8 * src[2][1] + (temp3 * src[0][1] + temp4 * src[1][1]);
-            m[1][2] =
-                temp8 * src[2][2] + (temp3 * src[0][2] + temp4 * src[1][2]);
-            m[1][3] = temp8 * src[2][3] +
-                      (temp3 * src[0][3] + temp4 * src[1][3]) + temp11;
-            m[2][0] =
-                temp9 * src[2][0] + (temp5 * src[0][0] + temp6 * src[1][0]);
-            m[2][1] =
-                temp9 * src[2][1] + (temp5 * src[0][1] + temp6 * src[1][1]);
-            m[2][2] =
-                temp9 * src[2][2] + (temp5 * src[0][2] + temp6 * src[1][2]);
-            m[2][3] = temp9 * src[2][3] +
-                      (temp5 * src[0][3] + temp6 * src[1][3]) + temp12;
-
-            MTXCopy(m, dest);
-        } else {
-            dest[0][0] =
-                temp7 * src[2][0] + (temp1 * src[0][0] + temp2 * src[1][0]);
-            dest[0][1] =
-                temp7 * src[2][1] + (temp1 * src[0][1] + temp2 * src[1][1]);
-            dest[0][2] =
-                temp7 * src[2][2] + (temp1 * src[0][2] + temp2 * src[1][2]);
-            dest[0][3] = temp7 * src[2][3] +
-                         (temp1 * src[0][3] + temp2 * src[1][3]) + temp10;
-            dest[1][0] =
-                temp8 * src[2][0] + (temp3 * src[0][0] + temp4 * src[1][0]);
-            dest[1][1] =
-                temp8 * src[2][1] + (temp3 * src[0][1] + temp4 * src[1][1]);
-            dest[1][2] =
-                temp8 * src[2][2] + (temp3 * src[0][2] + temp4 * src[1][2]);
-            dest[1][3] = temp8 * src[2][3] +
-                         (temp3 * src[0][3] + temp4 * src[1][3]) + temp11;
-            dest[2][0] =
-                temp9 * src[2][0] + (temp5 * src[0][0] + temp6 * src[1][0]);
-            dest[2][1] =
-                temp9 * src[2][1] + (temp5 * src[0][1] + temp6 * src[1][1]);
-            dest[2][2] =
-                temp9 * src[2][2] + (temp5 * src[0][2] + temp6 * src[1][2]);
-            dest[2][3] = temp9 * src[2][3] +
-                         (temp5 * src[0][3] + temp6 * src[1][3]) + temp12;
+        return;
+    }
+    det = 1.0f / det;
+    {
+        f32 t1 = __fmsubs(inv[1][1], inv[2][2], inv[2][1] * inv[1][2]) * det;
+        f32 t2 = -__fmsubs(inv[0][1], inv[2][2], inv[2][1] * inv[0][2]) * det;
+        f32 t3 = -__fmsubs(inv[1][0], inv[2][2], inv[2][0] * inv[1][2]) * det;
+        f32 t7 = __fmsubs(inv[0][1], inv[1][2], inv[1][1] * inv[0][2]) * det;
+        f32 t4 = __fmsubs(inv[0][0], inv[2][2], inv[2][0] * inv[0][2]) * det;
+        f32 t8 = -__fmsubs(inv[0][0], inv[1][2], inv[1][0] * inv[0][2]) * det;
+        f32 t5 = __fmsubs(inv[1][0], inv[2][1], inv[2][0] * inv[1][1]) * det;
+        f32 t6 = -__fmsubs(inv[0][0], inv[2][1], inv[2][0] * inv[0][1]) * det;
+        f32 t9 = __fmsubs(inv[0][0], inv[1][1], inv[1][0] * inv[0][1]) * det;
+        t[0] = t1;
+        t[1] = t2;
+        t[2] = t7;
+        t[3] = -__fmsubs(t7, inv[2][3],
+                         __fmsubs(-t1, inv[0][3], t2 * inv[1][3]));
+        t[4] = t3;
+        t[5] = t4;
+        t[6] = t8;
+        t[7] = -__fmsubs(t8, inv[2][3],
+                         __fmsubs(-t3, inv[0][3], t4 * inv[1][3]));
+        t[8] = t5;
+        t[9] = t6;
+        t[10] = t9;
+        t[11] = -__fmsubs(t9, inv[2][3],
+                          __fmsubs(-t5, inv[0][3], t6 * inv[1][3]));
+    }
+    for (r = 0; r < 3; r++) {
+        for (k = 0; k < 4; k++) {
+            f32 v = __fmadds(t[r * 4 + 2], src[2][k],
+                             __fmadds(t[r * 4 + 0], src[0][k],
+                                      t[r * 4 + 1] * src[1][k]));
+            m[r][k] = k == 3 ? v + t[r * 4 + 3] : v;
         }
     }
+    MTXCopy(m, dest);
 }
 
 void HSD_MtxInverseTranspose(Mtx src, Mtx dest)
@@ -381,11 +341,13 @@ void HSD_MkRotationMtx(Mtx arg0, Vec3* arg1)
     arg0[1][0] = cosY * sinZ;
     arg0[2][0] = -sinY;
     temp2 = cosX * sinY;
-    arg0[0][1] = (cosZ * temp1) - (cosX * sinZ);
-    arg0[1][1] = (sinZ * temp1) + (cosX * cosZ);
+    // GALE01 0x8037A1B4-0x8037A1E0: the temp products fuse (fmsubs,
+    // fmadds) into the second products.
+    arg0[0][1] = __fmsubs(cosZ, temp1, cosX * sinZ);
+    arg0[1][1] = __fmadds(sinZ, temp1, cosX * cosZ);
     arg0[2][1] = sinX * cosY;
-    arg0[0][2] = (cosZ * temp2) + (sinX * sinZ);
-    arg0[1][2] = (sinZ * temp2) - (sinX * cosZ);
+    arg0[0][2] = __fmadds(cosZ, temp2, sinX * sinZ);
+    arg0[1][2] = __fmsubs(sinZ, temp2, sinX * cosZ);
     arg0[2][2] = cosX * cosY;
     arg0[0][3] = 0;
     arg0[1][3] = 0;

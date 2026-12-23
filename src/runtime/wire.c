@@ -42,8 +42,10 @@ void msl_core_decode_match_config(MslCoreMatchConfig* config,
         wire[offsetof(MslCoreMatchConfig, whispy_dead_fighter_fix)];
     config->stage_event_streams =
         wire[offsetof(MslCoreMatchConfig, stage_event_streams)];
-    config->slippi_patches =
-        wire[offsetof(MslCoreMatchConfig, slippi_patches)];
+    config->slippi_patches = msl_core_get_le32(
+        wire + offsetof(MslCoreMatchConfig, slippi_patches));
+    config->stadium_transformations =
+        wire[offsetof(MslCoreMatchConfig, stadium_transformations)];
     memcpy(config->players, wire + offsetof(MslCoreMatchConfig, players),
            sizeof(config->players));
 }

@@ -50,6 +50,7 @@
 #endif
 #ifdef MSL_CORE_NATIVE
 #include <platform/memory.h>
+#include "runtime/viewer_track.h"
 
 bool msl_dynamics_angle_greater(Vec3* a, Vec3* b, float threshold,
                                 u32 cutoff);
@@ -156,10 +157,50 @@ void lb_8000FCDC(void)
     lb_8000FA94();
 }
 
+// A chain's copy for the viewer track (msl_viewer_track_keep_dynamics): its
+// links in one array of the match's memory, typed as the pool's are (so a
+// savestate or a match copy carries it), and not the pool's: lb_8000FD18
+// lets go of it without putting it on the free list.
+struct DynamicsData* msl_viewer_track_copy_dynamics(
+    const struct DynamicsData* head)
+{
+    const struct DynamicsData* link;
+    struct DynamicsData* out;
+    uint32_t count = 0;
+    uint32_t i;
+    for (link = head; link != NULL; link = link->next) {
+        ++count;
+    }
+    if (count == 0) {
+        return NULL;
+    }
+#ifdef MSL_CORE_NATIVE
+    out = HSD_MemAllocReloc(count * sizeof(*out), MSL_RELOC_LB_DYNAMICS_DATA,
+                            count, sizeof(*out), 0);
+#else
+    out = HSD_MemAlloc(count * sizeof(*out));
+#endif
+    if (out == NULL) {
+        return NULL;
+    }
+    for (link = head, i = 0; link != NULL; link = link->next, ++i) {
+        out[i] = *link;
+        out[i].next = i + 1 < count ? &out[i + 1] : NULL;
+    }
+    return out;
+}
+
 void lb_8000FD18(DynamicsDesc* desc)
 {
     struct DynamicsData *temp, *cur, *next;
 
+    if (msl_viewer_track_on && desc->data != NULL &&
+        (desc->data < &lb_804D63A0->entries[0] ||
+         desc->data >= &lb_804D63A0->entries[LB_DYNAMICS_ENTRY_COUNT]))
+    {
+        desc->data = NULL;
+        return;
+    }
     for (cur = desc->data; cur != NULL; cur = next) {
         next = cur->next;
         temp = cur_data;
@@ -575,24 +616,17 @@ static void msl_dynamics_rotate_euler(Vec3* rotate, const Vec3* axis,
     float inv_len;
     float half_angle;
     float s;
-    float cx;
-    float cy;
-    float cz;
-    float sx;
-    float sy;
-    float sz;
-    float cc;
-    float ss;
-    float x;
-    float y;
-    float z;
-    float w;
 
-    // Exact source sequence from the O0 quaternion helpers. Keeping this
-    // dynamics-only chain in its optimized owner avoids admitting the shared
-    // interpolation paths to a compiler profile that changes their results.
-    len = sqrtf(axis->x * axis->x + axis->y * axis->y +
-                axis->z * axis->z);
+    // The game's own sequence (lb_8001044C at GALE01 0x800111D8-0x80011224):
+    // HSD_QuatLib_8037ECE0, EulerToQuat, HSD_QuatLib_8037EC4C, PSMTXQuat,
+    // HSD_QuatLib_8037EB28. Their square roots are MWCC's inline sqrtf (a
+    // frsqrte seed and three fused double Newton steps: 0x8037ED3C-0x8037ED70
+    // and 0x8037EB74-0x8037EBA8), EulerToQuat and the quaternion product are
+    // the fused versions quatlib.c has (0x8037EED0-0x8037EEF0,
+    // 0x8037EC94-0x8037ECC0). An unfused copy with libc's sqrtf left the
+    // swinging chains (capes, ties, dresses) up to 1e-2 off the game's.
+    len = msl_gekko_sqrtf(axis->x * axis->x + axis->y * axis->y +
+                          axis->z * axis->z);
     inv_len = 1.0F / len;
     half_angle = 0.5F * angle;
     angle_quat.w = cosf(half_angle);
@@ -601,39 +635,12 @@ static void msl_dynamics_rotate_euler(Vec3* rotate, const Vec3* axis,
     angle_quat.y = s * (inv_len * axis->y);
     angle_quat.z = s * (inv_len * axis->z);
 
-    cx = cosf(0.5F * euler.x);
-    cy = cosf(0.5F * euler.y);
-    cz = cosf(0.5F * euler.z);
-    sx = sinf(0.5F * euler.x);
-    sy = sinf(0.5F * euler.y);
-    sz = sinf(0.5F * euler.z);
-    ss = sy * sz;
-    cc = cy * cz;
-    euler_quat.w = cx * cc + sx * ss;
-    euler_quat.x = sx * cc - cx * ss;
-    euler_quat.y = cz * (cx * sy) + sz * (sx * cy);
-    euler_quat.z = sz * (cx * cy) - cz * (sx * sy);
-
-    x = euler_quat.w * angle_quat.x +
-        angle_quat.w * euler_quat.x +
-        (angle_quat.y * euler_quat.z - euler_quat.y * angle_quat.z);
-    y = euler_quat.w * angle_quat.y +
-        angle_quat.w * euler_quat.y +
-        (euler_quat.x * angle_quat.z - angle_quat.x * euler_quat.z);
-    z = euler_quat.w * angle_quat.z +
-        angle_quat.w * euler_quat.z +
-        (angle_quat.x * euler_quat.y - euler_quat.x * angle_quat.y);
-    w = angle_quat.w * euler_quat.w -
-        (angle_quat.z * euler_quat.z +
-         (angle_quat.x * euler_quat.x + angle_quat.y * euler_quat.y));
-    result_quat.x = x;
-    result_quat.y = y;
-    result_quat.z = z;
-    result_quat.w = w;
+    EulerToQuat(&euler, &euler_quat);
+    HSD_QuatLib_8037EC4C(&angle_quat, &euler_quat, &result_quat);
 
     PSMTXQuat(matrix, &result_quat);
-    len = sqrtf(matrix[0][0] * matrix[0][0] +
-                matrix[1][0] * matrix[1][0]);
+    len = msl_gekko_sqrtf(matrix[0][0] * matrix[0][0] +
+                          matrix[1][0] * matrix[1][0]);
     if (len > 1e-05F) {
         euler.x = atan2f(matrix[2][1], matrix[2][2]);
         euler.y = atan2f(-matrix[2][0], len);
@@ -1016,7 +1023,8 @@ void lb_8001044C(DynamicsDesc* desc, void* colliders_raw, int num_colliders,
                                             (coll_dir.x * coll_dir.x +
                                              coll_dir.y * coll_dir.y);
                             if (coll_dist > 0.0f) {
-                                coll_dist = sqrtf(coll_dist);
+                                // GALE01 0x80010B6C: the inline frsqrte root
+                                coll_dist = msl_gekko_sqrtf(coll_dist);
                             }
 
                             if (coll_dist > collider->radius &&
@@ -1035,7 +1043,8 @@ void lb_8001044C(DynamicsDesc* desc, void* colliders_raw, int num_colliders,
                                         __fmsubs(coll_dist, coll_dist,
                                                  adj_radius * adj_radius);
                                     if (side_sq > 0.0f) {
-                                        side_sq = sqrtf(side_sq);
+                                        // GALE01 0x80010C10: the inline frsqrte root
+                                        side_sq = msl_gekko_sqrtf(side_sq);
                                     }
                                     {
                                         f32 avoidance_angle =
@@ -1158,7 +1167,8 @@ void lb_8001044C(DynamicsDesc* desc, void* colliders_raw, int num_colliders,
                                 horiz_sq = __fnmsubs(height_diff, height_diff,
                                                      bone_len * bone_len);
                                 if (horiz_sq > 0.0f) {
-                                    horiz_sq = sqrtf(horiz_sq);
+                                    // GALE01 0x80010F48: the inline frsqrte root
+                                    horiz_sq = msl_gekko_sqrtf(horiz_sq);
                                 }
                                 {
                                     f32 ground_angle =
